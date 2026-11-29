@@ -1,9 +1,9 @@
-aquila-radio-astronomy (0.2.25) unstable; urgency=medium
+aquila-radio-astronomy (0.2.26) unstable; urgency=medium
 
-  * New tab "VLSR 3D", next to "3D": the same plot with every scan moved to the
-    velocity of the local standard of rest (LSRK), so the line stays at the
-    same velocity from day to day. It uses the dish pointing and the site
-    location from Settings.
+  * 3D and VLSR 3D tabs: move the mouse over the plot and a small label shows
+    the time, the velocity and the power at that point.
+  * Settings: new option "Full resolution waterfall of every search block". It
+    keeps each block as the search saw it, so it can be analysed again later.
+    It is off by default, and the oldest are deleted first.
 
- -- Ayushman Tripathi <ayushmantripathi7724@gmail.com>  Wed, 25 Nov 2026 08:33:41 -0500
-
+ -- Ayushman Tripathi <ayushmantripathi7724@gmail.com>  Sun, 29 Nov 2026 10:14:35 -0500

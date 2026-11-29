@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -827,7 +828,6 @@ class Map3DPane(QWidget):
     """The multi-day plot. Two boxes: the surface the user turns, with its own buttons,
     and the map beside it that only looks. Until the node sends its rows (or when the
     plotting backend is missing) it shows the picture the node drew instead."""
-    HINT = "Drag to turn, right drag or the buttons to zoom, Reset for the first view"
     HOME = (32, -60)
     ZOOM = 1.15                    # the size of the first view, where the box has the room
 
@@ -852,7 +852,6 @@ class Map3DPane(QWidget):
             return
         self.fig = Figure(figsize=(8.5, 6.0), dpi=100)
         self.canvas = FigureCanvasQTAgg(self.fig)
-        self.canvas.setToolTip(self.HINT)
         self.canvas.mpl_connect("button_release_event", self._released)
         self.canvas.mpl_connect("button_press_event", self._pressed)
         self.canvas.mpl_connect("resize_event", lambda e: self._sized.start())
@@ -863,6 +862,21 @@ class Map3DPane(QWidget):
         for c in (self.canvas, self.canvas2):
             c.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
             c.setMinimumSize(200, 200)
+        # the point under the mouse: a dot on it and its time, velocity and power beside it
+        self._tips = {}
+        for c, fn in ((self.canvas, self._hover), (self.canvas2, self._hover_map)):
+            tip, dot = QLabel(c), QLabel(c)
+            tip.setStyleSheet("background: rgba(255, 255, 255, 235); color: black; "
+                              "border: 1px solid #808080; border-radius: 3px; padding: 2px 6px;")
+            dot.setFixedSize(9, 9)
+            dot.setStyleSheet("background: #d03030; border: 1px solid white; border-radius: 4px;")
+            for w in (tip, dot):
+                w.setAttribute(Qt.WA_TransparentForMouseEvents)
+                w.hide()
+            self._tips[c] = (tip, dot)
+            c.mpl_connect("motion_notify_event", fn)
+            c.mpl_connect("figure_leave_event", self._hover_off)
+            c.mpl_connect("draw_event", self._hover_off)
         page = QWidget()
         col = QVBoxLayout(page)
         col.setContentsMargins(0, 0, 0, 0)
@@ -1037,7 +1051,49 @@ class Map3DPane(QWidget):
         if path:
             self.fig.savefig(path, dpi=150, facecolor="white")
 
+    def _hover_off(self, *_):
+        for tip, dot in self._tips.values():
+            tip.hide()
+            dot.hide()
+
+    def _show_tip(self, canvas, text, px, py):
+        """The readout beside the figure pixel (px, py), which counts from the bottom left."""
+        tip, dot = self._tips[canvas]
+        ratio = float(getattr(canvas, "device_pixel_ratio", 1.0) or 1.0)
+        x, y = px / ratio, canvas.height() - py / ratio
+        dot.move(int(round(x)) - 4, int(round(y)) - 4)
+        tip.setText(text)
+        tip.adjustSize()
+        tx = x + 12 if x + 12 + tip.width() <= canvas.width() else x - 12 - tip.width()
+        ty = y - 12 - tip.height() if y - 12 - tip.height() >= 0 else y + 12
+        tip.move(int(max(0, tx)), int(max(0, ty)))
+        dot.show()
+        tip.show()
+        dot.raise_()
+        tip.raise_()
+
+    def _hover(self, e):
+        from . import map3d
+        hit = None
+        if self.ax is not None and e.inaxes is self.ax and e.button is None:
+            hit = map3d.pick(self.ax, e.x, e.y)
+        if hit is None:
+            self._hover_off()
+            return
+        self._show_tip(self.canvas, map3d.readout(*hit[:3]), hit[3], hit[4])
+
+    def _hover_map(self, e):
+        from . import map3d
+        b = getattr(self.ax, "_aquila_map_ax", None) if self.ax is not None else None
+        hit = map3d.pick_map(b, e.xdata, e.ydata) if b is not None and e.inaxes is b else None
+        if hit is None:
+            self._hover_off()
+            return
+        px, py = b.transData.transform((hit[0], hit[1]))
+        self._show_tip(self.canvas2, map3d.readout(*hit), px, py)
+
     def _pressed(self, e):
+        self._hover_off()
         if e.dblclick and self.ax is not None and e.inaxes is self.ax:
             self.reset_view()
 
@@ -1448,6 +1504,7 @@ class Settings(QDialog):
         self.folder = QLineEdit(cfg["state_dir"])
         self.folder.setReadOnly(True)
         row.addWidget(self.folder, 1)
+        self.folder.textChanged.connect(lambda *_: self._full_info())
         b = QPushButton("Browse...")
         b.clicked.connect(self.pick_folder)
         row.addWidget(b)
@@ -1529,6 +1586,27 @@ class Settings(QDialog):
         form.addRow("", self.s_plots)
         form.addRow("", self.s_spectra)
         form.addRow("", self.s_raw)
+        self.s_full = QCheckBox("Full resolution waterfall of every search block")
+        self.s_full.setChecked(bool(sv.get("full_spectra", False)))
+        self.s_full.setToolTip("Keeps each block as the search saw it, so it can be "
+                               "analysed again later. The oldest are deleted first.")
+        self.full_days = QSpinBox()
+        self.full_days.setRange(1, 365)
+        self.full_days.setValue(int(sv.get("full_days", 10) or 10))
+        self.full_days.setSuffix(" days")
+        self.full_info = QLabel("")
+        self.full_info.setStyleSheet("color: gray")
+        full_row = QHBoxLayout()
+        full_row.addSpacing(22)
+        full_row.addWidget(QLabel("Keep for"))
+        full_row.addWidget(self.full_days)
+        full_row.addSpacing(8)
+        full_row.addWidget(self.full_info, 1)
+        self.s_full.toggled.connect(self._full_info)
+        self.full_days.valueChanged.connect(self._full_info)
+        self.fft.currentIndexChanged.connect(self._full_info)
+        self.rate.currentIndexChanged.connect(self._full_info)
+        self.freq.valueChanged.connect(self._full_info)
         self._mode_changed()
         warn = QLabel("Raw IQ is 1.5 GB per block at 2.5 Msps and 6 GB at 10 Msps, so 35 to "
                       "140 GB an hour. Unless the data folder is on a drive with terabytes "
@@ -1537,6 +1615,8 @@ class Settings(QDialog):
         warn.setWordWrap(True)
         warn.setStyleSheet("color: #a00000;")
         form.addRow(warn)
+        form.addRow("", self.s_full)
+        form.addRow("", full_row)
         scope = QLabel("Everything on this page is for this computer's own node only. "
                        "A remote node is set up on its own computer; nothing here is sent "
                        "to it or changes it.")
@@ -1555,7 +1635,9 @@ class Settings(QDialog):
         self.freq.setEnabled(on)
         self.fft.setEnabled(on)
         self.s_raw.setEnabled(on)
+        self.s_full.setEnabled(on)
         self._fft_info()
+        self._full_info()
         self.fnote.setText(
             "Only for a search away from the hydrogen line. With the line in the band "
             "the receiver tunes itself to it." if on else
@@ -1701,6 +1783,46 @@ class Settings(QDialog):
             self.fft_info.setText(f"{chan:.2f} Hz channels, drift step {chan / block:.3f} Hz/s. "
                                   "Narrowband search and hydrogen line both run.")
 
+    def full_gb(self):
+        """(GB the full resolution waterfalls take for the days asked, whether that is
+        measured). Measured: blocks a day as this node has been making them. Otherwise as
+        many blocks as fit in a day, which no computer reaches, so the most it can be."""
+        from .hline import fs_search_blocks
+        from .store import blocks_per_day, full_block_bytes
+        adv = self.cfg["advanced"]
+        n = int(self.fft.currentData())
+        a_day = None
+        if n == int(adv["n_chan"]):
+            a_day = blocks_per_day(os.path.join(self.folder.text(), "blocks.csv"))
+        measured = bool(a_day)
+        if not measured:
+            cls = self._sdr_class()
+            rate = float(self.rate.currentData()
+                         or sdr.nearest_rate(cls.default_rate, self._device_rates(cls)))
+            k = fs_search_blocks({"center_mhz": self.freq.value(),
+                                  "hline": self.cfg.get("hline")}, rate)
+            a_day = 86400.0 / float(adv["dwell_s"]) * (k / (k + 1.0) if k else 1.0)
+        gb = full_block_bytes(adv["rows"], n) * a_day * self.full_days.value() / 1e9
+        return gb, measured
+
+    def _full_info(self, *_):
+        if not hasattr(self, "full_info"):
+            return
+        self.full_days.setEnabled(self.s_full.isChecked() and self.s_full.isEnabled())
+        gb, measured = self.full_gb()
+        if gb >= 1000:
+            size = f"{gb / 1000:.1f} TB"
+        else:
+            size = f"{gb:.0f} GB" if gb >= 10 else f"{gb:.1f} GB"
+        text = ("about " if measured else "up to ") + size
+        try:
+            free = shutil.disk_usage(self.folder.text()).free / 1e9
+        except OSError:
+            free = None
+        if free is not None and gb > free:
+            text += f", the drive has {free:.0f} GB free"
+        self.full_info.setText(text)
+
     @staticmethod
     def _spin(lo, hi, val, dec, suffix):
         s = QDoubleSpinBox()
@@ -1720,8 +1842,11 @@ class Settings(QDialog):
         if getattr(self, "_folder_set", False):
             c["state_dir"] = self.folder.text()
             c["_state_dir_set"] = True
-        c["save"] = {"csv": self.s_csv.isChecked(), "plots": self.s_plots.isChecked(),
-                     "spectra": self.s_spectra.isChecked(), "raw_iq": self.s_raw.isChecked()}
+        c["save"] = dict(c.get("save") or {},      # what Settings does not show is kept
+                         csv=self.s_csv.isChecked(), plots=self.s_plots.isChecked(),
+                         spectra=self.s_spectra.isChecked(), raw_iq=self.s_raw.isChecked(),
+                         full_spectra=self.s_full.isChecked(),
+                         full_days=self.full_days.value())
         c["app"] = dict(c.get("app") or {}, observe_on_open=self.auto_obs.isChecked(),
                         narrowband=self.narrow.isChecked())
         c["hline"] = dict(c.get("hline") or {}, n=self.med_n.value(), m=self.med_m.value(),

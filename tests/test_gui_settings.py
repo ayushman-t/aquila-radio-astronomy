@@ -2,6 +2,7 @@
 receiver, USB and login call replaced: nothing here opens a radio or the user's data."""
 import json
 import os
+import shutil
 import sys
 import time
 
@@ -560,4 +561,46 @@ def test_a_plugged_library_receiver_is_what_auto_shows(app, tmp_path):
     assert dlg.sdr_result.text() == ("Not observing. Connected: SDRplay RSP (untested), "
                                      "ADALM-Pluto (untested) (needs libiio installed)")
     assert dlg.auto_sdr == "sdrplay" and set(dlg.gain_boxes) == {"lna", "if"}
+    retire(app, dlg)
+
+
+def test_full_waterfall_option_is_off_and_shows_its_size(app, tmp_path):
+    """Off by default. The size beside the days is blocks a day times the block size, from
+    the node's own block table when it has one, and both settings are saved."""
+    dlg = _settings(app, tmp_path)
+    assert not dlg.s_full.isChecked() and not dlg.full_days.isEnabled()
+    assert dlg.full_days.value() == 10
+    adv = dlg.cfg["advanced"]
+    per_block = adv["rows"] * adv["n_chan"] * 2 / 1e9
+    most = 86400.0 / adv["dwell_s"]                      # as many blocks as fit in a day
+    before, measured = dlg.full_gb()
+    assert not measured and 0.7 * most * per_block * 10 <= before <= most * per_block * 10 * 1.01
+    assert dlg.full_info.text().startswith("up to ") and " GB" in dlg.full_info.text()
+    dlg.full_days.setValue(20)
+    assert abs(dlg.full_gb()[0] / before - 2.0) < 1e-6
+    dlg.fft.setCurrentIndex(dlg.fft.findData(1 << 19))   # half the channels, half the size
+    assert abs(dlg.full_gb()[0] / before - 1.0) < 0.01
+    c = dlg.apply()
+    assert c["save"]["full_spectra"] is False and c["save"]["full_days"] == 20
+    dlg.s_full.setChecked(True)
+    assert dlg.full_days.isEnabled()
+    assert dlg.apply()["save"]["full_spectra"] is True
+    dlg.narrow.setChecked(False)                         # no search, nothing to keep
+    assert not dlg.s_full.isEnabled() and not dlg.full_days.isEnabled()
+    retire(app, dlg)
+    # a node that has been making 240 blocks a day: that is the number used
+    rows = ["utc,local,thumb,hits,carriers,top_snr,center_hz"]
+    for i in range(300):
+        utc = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(1767225600 + i * 360))
+        rows.append(utc + ",x,,0,0,0,1")
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / "blocks.csv").write_text("\n".join(rows) + "\n")
+    dlg = _settings(app, tmp_path)
+    gb, measured = dlg.full_gb()
+    assert measured and abs(gb - 240 * per_block * 10) < 0.05
+    assert dlg.full_info.text().startswith("about ")
+    dlg.full_days.setValue(365)                          # 5.5 TB: more than the drive has
+    assert " TB" in dlg.full_info.text()
+    if dlg.full_gb()[0] > shutil.disk_usage(str(tmp_path)).free / 1e9:
+        assert "the drive has" in dlg.full_info.text()
     retire(app, dlg)

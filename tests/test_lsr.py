@@ -114,3 +114,52 @@ def test_vlsr_tab(tmp_path):
     gui.Main._refresh_lsr(me, None, view)
     assert pane._rows is None
     pane.close()
+
+
+def test_hover_reads_back_the_point_under_the_mouse():
+    """The 3D plot and the map give the time, velocity and power of the point pointed at:
+    the peak of the surface reads the strongest scan as measured."""
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from mpl_toolkits.mplot3d import proj3d
+    from PySide6.QtWidgets import QApplication
+
+    from aquila import gui
+    app = QApplication.instance() or QApplication([])
+    n = 300
+    rows = np.zeros(n, map3d.ROW)
+    v = map3d.V_MID
+    rows["t"] = time.time() - 900.0 * (n - np.arange(n))
+    for i in range(n):
+        amp = 0.2 + 1.5 * np.exp(-0.5 * ((i % 96 - 40) / 3.0) ** 2)
+        rows["spec"][i] = amp * np.exp(-0.5 * ((v - 10.0) / 8.0) ** 2)
+    pane = gui.Map3DPane(gui.Main.MAP_EMPTY)
+    pane.resize(1300, 700)
+    pane.show()
+    pane.set_rows(rows, "dish")
+    app.processEvents()
+    ax, tip = pane.ax, pane._tips[pane.canvas][0]
+    info = ax._aquila_pick
+    r, c = np.unravel_index(np.nanargmax(info["p"]), info["p"].shape)
+    assert abs(info["p"][r, c] - rows["spec"].max()) < 1e-6 and info["v"][r, c] == 10.0
+    X, Y, Z, _ = ax._aquila_surface
+    a = info["at"][r]
+    sx, sy, _ = proj3d.proj_transform(X[a, c], Y[a, c], Z[a, c], ax.get_proj())
+    px, py = ax.transData.transform((sx, sy))
+    when, vel, power, hx, hy = map3d.pick(ax, px + 2, py - 1)
+    assert (vel, round(power, 3)) == (10.0, 1.7) and abs(hx - px) < 1e-6
+    assert abs(when - info["x"][r]) < 1e-9
+    pane._hover(types.SimpleNamespace(inaxes=ax, button=None, x=px + 2, y=py - 1))
+    assert tip.isVisible() and tip.text().endswith("10 km/s   1.70 dB")
+    assert tip.geometry().right() <= pane.canvas.width() and tip.geometry().top() >= 0
+    pane._hover(types.SimpleNamespace(inaxes=ax, button=1, x=px, y=py))     # while dragging
+    assert not tip.isVisible()
+    pane._hover(types.SimpleNamespace(inaxes=ax, button=None, x=3, y=3))    # off the surface
+    assert not tip.isVisible()
+    b, tip2 = ax._aquila_map_ax, pane._tips[pane.canvas2][0]
+    pane._hover_map(types.SimpleNamespace(inaxes=b, xdata=float(info["x"][r]), ydata=10.4))
+    assert tip2.isVisible() and tip2.text() == tip.text()
+    pane._hover_map(types.SimpleNamespace(inaxes=None, xdata=None, ydata=None))
+    assert not tip2.isVisible()
+    assert map3d.readout(info["x"][r], -0.2, float("nan")).endswith("0 km/s   no data")
+    pane.close()

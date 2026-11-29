@@ -208,14 +208,15 @@ def render(hdir, title="", days=7, now=None):
     return True
 
 
-def thin(x, z, most):
+def thin(x, z, most, at=False):
     """At most `most` time rows for the drawing. Each group of neighbouring rows is shown
     by its strongest one, as measured: an average would lower a peak that lasts less than
     the group, by an amount that depends on where the group edges fall, so the same sky
-    would read differently from day to day. Groups are counted back from the newest row."""
+    would read differently from day to day. Groups are counted back from the newest row.
+    at: also return the time of the row each group shows."""
     k = int(np.ceil(x.size / most))
     if k <= 1:
-        return x, z
+        return (x, z, x) if at else (x, z)
     pad = -x.size % k
     zp = np.concatenate([np.full((pad, z.shape[1]), np.nan, z.dtype), z]).reshape(-1, k, z.shape[1])
     with warnings.catch_warnings():
@@ -224,7 +225,10 @@ def thin(x, z, most):
     best = np.argmax(np.where(np.isfinite(peak), peak, -np.inf), axis=1)
     step = float(x[1] - x[0])
     xp = np.concatenate([x[0] - step * np.arange(pad, 0, -1), x]).reshape(-1, k)
-    return xp.mean(1), zp[np.arange(zp.shape[0]), best]
+    rows = np.arange(zp.shape[0])
+    if at:
+        return xp.mean(1), zp[rows, best], xp[rows, best]
+    return xp.mean(1), zp[rows, best]
 
 
 def scale(z):
@@ -282,13 +286,18 @@ def draw(fig, rows, title="", days=7, now=None, light=False, fig2=None, lsr=Fals
     else:
         ax = fig.add_subplot(111, projection="3d", computed_zorder=False)
     ax._aquila_scans = n
-    xs, zs = thin(x, z, 150 if light else 240)
+    xs, zs, xt = thin(x, z, 150 if light else 240, at=True)
     vs = v
+    vt = np.broadcast_to(v, zs.shape)              # the velocity each point was measured at
     if light and v.size >= 4:
         n2 = v.size // 2 * 2                       # pairs of velocities, the higher of each
+        pair = zs[:, :n2].reshape(zs.shape[0], -1, 2)
+        which = np.argmax(np.where(np.isfinite(pair), pair, -np.inf), axis=2)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            zs = np.nanmax(zs[:, :n2].reshape(zs.shape[0], -1, 2), axis=2)
+            zs = np.nanmax(pair, axis=2)
+        vt = np.take_along_axis(np.broadcast_to(v[:n2].reshape(-1, 2), pair.shape),
+                                which[..., None], axis=2)[..., 0]
         vs = v[:n2].reshape(-1, 2).mean(1)
     # A hole in the surface reads as a tear, so a break lies flat on the floor in grey.
     missing = ~np.isfinite(zs)
@@ -311,6 +320,10 @@ def draw(fig, rows, title="", days=7, now=None, light=False, fig2=None, lsr=Fals
     colors[:-1, :-1][broken] = (0.82, 0.82, 0.82, 1.0)
     X, Y = np.meshgrid(xf, vs, indexing="ij")
     ax._aquila_surface = (X, Y, Z, colors)
+    # what pick() reads back: each measured row's own time, velocity and power, and where
+    # it sits among the filled-in rows
+    ax._aquila_pick = {"x": xt, "v": vt, "p": zs, "at": np.minimum(np.arange(xs.size) * up,
+                                                                 xf.size - 1)}
     # Time runs across and velocity increases the same way as in the map beside it, so a
     # feature sits at the same place in both when the view is turned flat.
     ax.view_init(elev=32, azim=-60)
@@ -334,6 +347,8 @@ def draw(fig, rows, title="", days=7, now=None, light=False, fig2=None, lsr=Fals
     m = b.pcolormesh(x, v, np.ma.masked_invalid(z.T), cmap="viridis", vmin=lo, vmax=hi,
                      shading="nearest")
     (fig if fig2 is None else fig2).colorbar(m, ax=b, label="Power above baseline (dB)", pad=0.01)
+    b._aquila_map = (x, v, z)
+    ax._aquila_map_ax = b
     b.set_ylabel(("LSR velocity" if lsr else "Velocity") + " (km/s, positive = receding)")
     b.set_xlabel("Time")
     ticks, fmt = _ticks(x[0], x[-1], 7)
@@ -345,6 +360,49 @@ def draw(fig, rows, title="", days=7, now=None, light=False, fig2=None, lsr=Fals
     else:
         fig.subplots_adjust(left=0.0, right=1.0, top=1.0, bottom=0.06)
     return ax
+
+
+def pick(ax, px, py, reach=14.0):
+    """The measured point of the 3D surface under the pixel (px, py): the nearest one, and
+    of those about as near the one closest to the eye, so a peak wins over the floor
+    behind it. Returns (time as a plot date, km/s, dB or nan, its pixel x, its pixel y),
+    or None when no point is within reach."""
+    from mpl_toolkits.mplot3d import proj3d
+    info = getattr(ax, "_aquila_pick", None)
+    if info is None:
+        return None
+    X, Y, Z, _ = ax._aquila_surface
+    at = info["at"]
+    sx, sy, depth = proj3d.proj_transform(X[at].ravel(), Y[at].ravel(), Z[at].ravel(),
+                                          ax.get_proj())
+    pix = ax.transData.transform(np.column_stack([sx, sy]))
+    d = np.hypot(pix[:, 0] - px, pix[:, 1] - py)
+    if not d.size or float(d.min()) > reach:
+        return None
+    near = np.flatnonzero(d <= d.min() + 4.0)
+    i = int(near[np.argmin(np.asarray(depth)[near])])
+    r, c = divmod(i, Y.shape[1])
+    return (float(info["x"][r]), float(info["v"][r, c]), float(info["p"][r, c]),
+            float(pix[i, 0]), float(pix[i, 1]))
+
+
+def pick_map(b, xdata, ydata):
+    """The cell of the map at the data point (xdata, ydata): (time as a plot date, km/s,
+    dB or nan), or None."""
+    m = getattr(b, "_aquila_map", None)
+    if m is None or xdata is None or ydata is None:
+        return None
+    x, v, z = m
+    i, j = int(np.argmin(np.abs(x - xdata))), int(np.argmin(np.abs(v - ydata)))
+    return float(x[i]), float(v[j]), float(z[i, j])
+
+
+def readout(x, v, p):
+    """One line for a picked point: when, how fast, how strong."""
+    from matplotlib.dates import num2date
+    v = 0.0 if abs(v) < 0.5 else v
+    power = f"{p:.2f} dB" if np.isfinite(p) else "no data"
+    return f"{num2date(x).strftime('%d %b %H:%M')}   {v:.0f} km/s   {power}"
 
 
 def _extent(ax, renderer):

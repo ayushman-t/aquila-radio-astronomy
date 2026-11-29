@@ -2,6 +2,7 @@
 # GPL-3.0-or-later: free to use and modify, derived works must stay open.
 """Everything that touches disk: state dir layout, hit CSVs, status.json,
 footprint caps. The caps make it impossible for the survey to fill a card."""
+import calendar
 import contextlib
 import glob
 import json
@@ -22,6 +23,62 @@ def replace(src, dst, tries=10):
             if i == tries - 1:
                 raise
             time.sleep(0.2)
+
+
+def pack_full(wf):
+    """A waterfall at half the size, for save_full(): log10 of the power over the block's
+    median, as float16. The step is under 0.3 % of the power within a factor 10 of the
+    median, far below the noise of one cell."""
+    scale = float(np.median(wf[0])) or 1.0
+    out = np.empty(wf.shape, np.float16)
+    tiny = scale * 1e-30
+    with np.errstate(over="ignore"):
+        for i in range(wf.shape[0]):                  # row by row: no second full-size copy
+            out[i] = np.log10(np.maximum(wf[i], tiny) / scale)
+    return out, scale
+
+
+def load_full(path):
+    """(waterfall as the search first saw it, float32, and its details) from a save_full()
+    file. The waterfall is before normalize() and before any channel was blanked."""
+    with np.load(path, allow_pickle=False) as z:
+        meta = {k: z[k].item() for k in z.files if k not in ("log10_power", "scale")}
+        wf = np.power(np.float32(10.0), z["log10_power"].astype(np.float32))
+        wf *= np.float32(z["scale"].item())
+    return wf, meta
+
+
+def stamp_time(name):
+    """Unix time of a block from its UTC stamp, 20261126T144211Z, or None."""
+    try:
+        return calendar.timegm(time.strptime(os.path.basename(name)[:16], "%Y%m%dT%H%M%SZ"))
+    except ValueError:
+        return None
+
+
+def full_block_bytes(rows, n_chan):
+    """Size on disk of one save_full() block."""
+    return int(rows) * int(n_chan) * 2 + 2048
+
+
+def blocks_per_day(blocks_csv):
+    """Search blocks a day as this node has been making them, from the last day of its
+    block table. None when there is too little to tell."""
+    try:
+        with open(blocks_csv, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 262144))
+            lines = f.read().decode("ascii", "replace").splitlines()
+    except OSError:
+        return None
+    ts = sorted(t for t in (stamp_time(ln) for ln in lines) if t)
+    if not ts:
+        return None
+    ts = [t for t in ts if t > ts[-1] - 86400.0]
+    span = ts[-1] - ts[0]
+    if len(ts) < 20 or span < 3 * 3600:
+        return None
+    return (len(ts) - 1) / span * 86400.0
 
 
 def end_row(path):
@@ -59,6 +116,7 @@ class Store:
         self.wf_dir = os.path.join(state_dir, "waterfalls")
         self.snip_dir = os.path.join(state_dir, "snippets")
         self.raw_dir = os.path.join(state_dir, "raw")
+        self.full_dir = os.path.join(state_dir, "full")
         self.latest = os.path.join(state_dir, "latest.png")
         self.latest_npz = os.path.join(state_dir, "latest.npz")
         self.blocks = os.path.join(state_dir, "blocks.csv")
@@ -163,6 +221,36 @@ class Store:
 
     def can_write(self, adv):
         return self.free_bytes() > float(adv["critical_free_gb"]) * 1e9
+
+    def save_full(self, packed, meta, adv, days=10):
+        """One block's whole waterfall, as pack_full() made it, under full/. Blocks older
+        than `days` go, and the oldest go sooner when the drive runs short. Returns the path."""
+        logp, scale = packed
+        floor = float(adv["free_floor_gb"]) * 1e9
+        if self.free_bytes() < logp.nbytes + floor:
+            raise OSError("%.1f GB free, too little" % (self.free_bytes() / 1e9))
+        os.makedirs(self.full_dir, exist_ok=True)
+        path = os.path.join(self.full_dir, meta["utc"] + ".npz")
+        np.savez(path + ".tmp.npz", log10_power=logp, scale=scale, **meta)
+        replace(path + ".tmp.npz", path)
+        now = stamp_time(path) or time.time()
+        cut = now - max(float(days), 0.0) * 86400.0
+        aged = []
+        for f in glob.glob(os.path.join(self.full_dir, "*.npz")):
+            if os.path.abspath(f) == os.path.abspath(path) or f.endswith(".tmp.npz"):
+                continue                                  # never the one just written
+            t = stamp_time(f)
+            if t is None:
+                with contextlib.suppress(OSError):
+                    t = os.path.getmtime(f)
+            if t is not None:
+                aged.append((t, f))
+        for t, f in sorted(aged):
+            if t >= cut and self.free_bytes() >= floor:
+                break
+            with contextlib.suppress(OSError):
+                os.remove(f)
+        return path
 
     def _rotatable(self):
         return _by_age(glob.glob(os.path.join(self.snip_dir, "*.npz")) +

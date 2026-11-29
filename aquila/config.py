@@ -71,6 +71,9 @@ DEFAULTS = {
         "plots": True,             # block thumbnails and virgo plots
         "spectra": True,           # virgo .dat scans and hit snippets
         "raw_iq": False,           # raw samples per block: 1 to 3 GB each. Fills a disk in hours.
+        "full_spectra": False,     # every search block's whole waterfall, for a later
+                                   # re-analysis: about 60 MB each at the default FFT
+        "full_days": 10,           # how long those are kept
     },
 }
 

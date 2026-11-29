@@ -19,7 +19,7 @@ from .hline import HLine, fs_search_blocks, fs_tunings
 from .lock import acquire_lock, release_lock, watch_app, watch_stop
 from .plot import decimate, save_waterfall
 from .spur import SpurMask
-from .store import Store, replace
+from .store import Store, pack_full, replace
 
 NO_RECEIVER = "waiting for the receiver"
 NORM_REF_MAX_AGE_S = 1800.0   # a previous block older than this is no longer a reference
@@ -176,6 +176,12 @@ class Survey:
             self.hline.record_block(wf, row_s, gated)
         except Exception as e:
             log(f"h-line product failed: {e}")
+        full = None
+        if seti and save.get("full_spectra") and st.can_write(adv):
+            try:
+                full = pack_full(wf)            # before normalize() changes it in place
+            except MemoryError:
+                log("full spectra not saved: out of memory")
         prev = self._norm_ref
         key = (self.src.center_hz, nch)
         if prev is not None and (prev[0] != key or time.time() - prev[1] > NORM_REF_MAX_AGE_S):
@@ -235,6 +241,16 @@ class Survey:
                 log(f"thumb error: {e}")
                 thumb = ""
 
+        if full is not None and writable:
+            try:
+                st.save_full(full, {
+                    "utc": utc, "local": local, "center_hz": self.src.center_hz, "n_chan": nch,
+                    "chan_bw": chan_bw, "row_s": row_s, "sdr": self.src.name,
+                    "test_signal": bool(self.src.injector and self.src.injector.touched)}, adv,
+                    save.get("full_days", 10))
+            except Exception as e:
+                log(f"full spectra not saved: {e}")
+        full = None
         block = {"utc": utc, "local": local, "center_hz": self.src.center_hz, "n_chan": nch,
                  "chan_bw": chan_bw, "thumb": os.path.basename(thumb), "sdr": self.src.name}
         strong = adv["strong_carrier_snr"]
