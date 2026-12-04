@@ -814,12 +814,14 @@ def sdrplay_rx(lib, a, say, out):
         ch.tunerParams.bwType = next((b for b in SP_BW if b * 1000 <= a.rate), SP_BW[-1])
         ch.tunerParams.ifType = 0                   # zero IF
         ch.ctrlParams.agc.enable = 0                # automatic gain off: the level must hold
-        lna = int(min(max(a.gains.get("lna", 0), 0), 27))
+        model = SP_MODELS.get(dev.hwVer, "")
+        print("model == ", model)
+        max_lna = 7 if model == "RSP1B" else 27
+        lna = int(min(max(a.gains.get("lna", 0), 0), max_lna))
         ifgr = int(min(max(a.gains.get("if", SP_IF_TOP), SP_IF_TOP), SP_IF_LAST))
         ch.tunerParams.gain.LNAstate = lna
         ch.tunerParams.gain.gRdB = ifgr
         bias = 1 if a.bias else 0
-        model = SP_MODELS.get(dev.hwVer, "")
         note = f"bias tee: {'on' if bias else 'off'}"
         if model in ("RSP1A", "RSP1B"):
             ch.rsp1aTunerParams.biasTEnable = bias

@@ -640,8 +640,10 @@ class SDRplay(VendorLib):
     gain_controls = (("lna", "LNA reduction step", 0, 27, 1),
                      ("if", "IF reduction dB", 20, 59, 1))
     gain_tip = ("These are reductions: lowest is the default and gives the most gain. "
-                "Raise it if a strong signal overdrives the receiver. Takes effect when "
-                "observing is next started.")
+                "Max LNA step depends on your model (e.g. 7 for RSP1B, up to 27 for RSPdx). "
+                "Raise it if a strong signal overdrives the receiver. "
+                "Takes effect when observing is next started.")
+
 
 
 SOURCES = {c.name: c for c in (Airspy, HydraSDR, RtlSdr, HackRF, SDRplay, Pluto, BladeRF,
@@ -851,6 +853,19 @@ def attached():
     """Names of receivers plugged in right now (empty when none, or when the platform
     could not be asked)."""
     return match_usb(usb_devices())
+
+def sdrplay_models():
+    """Returns the list of connected SDRplay model names (e.g. ['RSP1B'])."""
+    if not SDRplay.available():
+        return []
+    try:
+        r = subprocess.run(vendor_cmd("sdrplay") + ["find"], capture_output=True,
+                           text=True, timeout=10,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        import json
+        return [d.get("label", "") for d in json.loads(r.stdout or "[]")]
+    except Exception:
+        return []
 
 
 def choices():
