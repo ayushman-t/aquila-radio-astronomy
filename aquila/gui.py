@@ -1298,11 +1298,12 @@ def _seen(name):
 
 def _look_for_receivers(rates=True):
     """(receivers plugged in, the sample rates an Airspy or HydraSDR among them lists,
-    the RTL-SDRs one by one)."""
+    the RTL-SDRs one by one, connected SDRPlay models)."""
     names = sdr.attached()
     own = sdr.airspy_rates() if rates and {"airspy", "hydrasdr"} & set(names) else []
     units = sdr.rtl_devices() if "rtlsdr" in names else []
-    return names, own, units
+    sp_models = sdr.sdrplay_models() if "sdrplay" in names else []
+    return names, own, units, sp_models
 
 
 PICK_SEP = "|"          # combo data of one receiver out of two alike: "rtlsdr|<-d value>"
@@ -1438,6 +1439,7 @@ class Settings(QDialog):
         self.gain_row = QHBoxLayout()
         self.gain_boxes = {}
         self.gain_for = None
+        self.sp_models = []
         form.addRow("Receiver gain:", self.gain_row)
         self.sdr.currentIndexChanged.connect(self._fill_gains)
         self._fill_gains()
@@ -1646,11 +1648,13 @@ class Settings(QDialog):
     def _scanned(self, names):
         """The USB scan is back: say what is connected, and show that receiver's gain
         stages and rates under Auto, since that is the one the node will use."""
-        units = []
+        units, sp_models = [], []
         if isinstance(names, tuple):
-            names, self.dev_rates, units = names     # the rates an Airspy lists for itself
+            names, self.dev_rates, units, *rest = names  # the rates an Airspy lists for itself
+            sp_models = rest[0] if rest else []
         names = [] if isinstance(names, Exception) else [n for n in names if n in sdr.SOURCES]
         self.plugged = names
+        self.sp_models = sp_models
         self.sdr_result.setText(
             "Not observing. Connected: " + ", ".join(_seen(n) for n in names)
             if names else "Not observing. No receiver connected.")
@@ -1661,6 +1665,8 @@ class Settings(QDialog):
             self.auto_sdr = first
             self._fill_gains()
         self._fill_rates()
+        self.gain_for = None
+        self._fill_gains()
 
     def check_sdr(self):
         if _in_use(self.current_sdr, _pick(self.sdr)[0]):
@@ -1706,16 +1712,18 @@ class Settings(QDialog):
         while self.gain_row.count():
             w = self.gain_row.takeAt(0).widget()
             if w is not None:
-                w.setParent(None)
+                w.hide()
                 w.deleteLater()
         now = cls.gains_from(self.cfg["advanced"].get("gain", "preset"))
         self.gain_boxes = {}
         for key, label, low, high, step in cls.gain_controls:
+            if cls.name == "sdrplay" and key == "lna" and "RSP1B" in getattr(self, "sp_models", ()):
+                high = 7
             box = QDoubleSpinBox()
             box.setDecimals(1 if step < 1 else 0)
             box.setRange(low, high)
             box.setSingleStep(step)
-            box.setValue(now[key])
+            box.setValue(min(now[key], high))
             box.setToolTip(getattr(cls, "gain_tip", "") or
                            "Highest is the default. Lower it if a strong signal overdrives "
                            "the receiver. Takes effect when observing is next started.")
@@ -1983,12 +1991,14 @@ class QuickSetup(QDialog):
     def _scanned(self, names, found):
         units = []
         if isinstance(names, tuple):
-            names, _, units = names
+            names, _, units, *_ = names
         if isinstance(names, Exception):
             names = []
         names = [n for n in names if n in sdr.SOURCES]
         same_serial = _add_units(self.sdr, units)
         self.auto_sdr = self.auto_sdr or _auto_pick(names)
+        #self._fill_gains()
+        #self._fill_rates()
         self._show_rest()
         labels = [_seen(n) for n in names]
         ready = [sdr.SOURCES[n].label for n in names if not _needs(n)]
