@@ -1997,8 +1997,6 @@ class QuickSetup(QDialog):
         names = [n for n in names if n in sdr.SOURCES]
         same_serial = _add_units(self.sdr, units)
         self.auto_sdr = self.auto_sdr or _auto_pick(names)
-        #self._fill_gains()
-        #self._fill_rates()
         self._show_rest()
         labels = [_seen(n) for n in names]
         ready = [sdr.SOURCES[n].label for n in names if not _needs(n)]
