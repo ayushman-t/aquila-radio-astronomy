@@ -87,7 +87,7 @@ def obs_parameters(cfg, src, h, channels=None, t_sample=None, duration=None):
         loc = f"{site['lat']} {site['lon']} {site.get('alt', 0)}"
     g = src.gain
     return {"dev_args": f"{src.name}=0,bias={int(src.bias)}",
-            "rf_gain": g.get("lna", g.get("gain", 0)), "if_gain": g.get("mixer", 0),
+            "rf_gain": g.get("lna", g.get("gain", 0)), "if_gain": g.get("mixer", g.get("if",0)),
             "bb_gain": g.get("vga", 0), "frequency": src.center_hz, "bandwidth": src.rate,
             "channels": int(channels or h["channels"]),
             "t_sample": float(t_sample or h["t_sample"]),
