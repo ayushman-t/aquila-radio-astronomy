@@ -815,7 +815,6 @@ def sdrplay_rx(lib, a, say, out):
         ch.tunerParams.ifType = 0                   # zero IF
         ch.ctrlParams.agc.enable = 0                # automatic gain off: the level must hold
         model = SP_MODELS.get(dev.hwVer, "")
-        print("model == ", model)
         max_lna = 7 if model == "RSP1B" else 27
         lna = int(min(max(a.gains.get("lna", 0), 0), max_lna))
         ifgr = int(min(max(a.gains.get("if", SP_IF_TOP), SP_IF_TOP), SP_IF_LAST))
