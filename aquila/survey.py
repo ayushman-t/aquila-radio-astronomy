@@ -13,7 +13,7 @@ import time
 
 import numpy as np
 
-from . import api, config, curate, dsp, sdr
+from . import api, config, curate, dsp, live, sdr
 from .config import MIN_SETI_CHANNELS
 from .hline import HLine, fs_search_blocks, fs_tunings
 from .lock import acquire_lock, release_lock, watch_app, watch_stop
@@ -63,6 +63,7 @@ class Survey:
         self.tot.update(self.store.read_json(self.store.totals, {}))
         self.last = {}
         self.api = None
+        self.peek = dsp.Peek(self.src)
 
     def start_api(self):
         try:
@@ -110,6 +111,12 @@ class Survey:
             self.store.log(f"status write failed: {e}")
 
     def one_block(self):
+        try:
+            return self._one_block()
+        finally:
+            self.peek.end()             # the receiver is free again for the next capture
+
+    def _one_block(self):
         adv, log, st = self.adv, self.store.log, self.store
         nch = int(adv["n_chan"])
         t0 = time.time()
@@ -157,6 +164,8 @@ class Survey:
                     log(f"raw IQ file error: {e}")
         if wf is None:
             return False
+        # the receiver is free while this block is searched: a live view open now keeps it
+        self.peek.begin(gated, float(adv["settle_skip_s"]))
         for inj in (self.src.injector.touched if self.src.injector else []):
             log(f"TEST SIGNAL injected in this block: {inj.sky_hz / 1e6:.6f} MHz, "
                 f"{inj.drift:+.3f} Hz/s, envelope now {inj.envelope(time.time()):.2f}")
@@ -312,6 +321,7 @@ class Survey:
         adv = self.adv
         self.status("capturing")
         self.src.center_hz = self.f_ref
+        live.ring.phase(True)
         try:
             gated = self.hline.gated()
             wf, _, row_s = dsp.channelize(self.src, int(adv["n_chan"]), int(adv["rows"]),
@@ -319,6 +329,7 @@ class Survey:
                                           self.store.log, gated=gated)
         finally:
             self.src.center_hz = self.f_sig
+            live.ring.phase(False)
         if wf is None:
             self.hline.fs_rows = []
             return False

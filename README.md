@@ -53,6 +53,8 @@ Settings has the rest, with working defaults. Advanced values live in the config
 
 **Hydrogen line.** The same block is binned to 1024 channels and written as a [virgo](https://github.com/0xCoto/VIRGO) scan, so the line is observed while the search runs. No calibration step is needed: the radio alternates between the line and a tuning 2 to 3 MHz higher, where there is no hydrogen, so the receiver shape cancels (frequency switching). With the search on, every fourth block is that reference and is not searched; in the hydrogen-line-only mode, for machines too weak for the big FFT, the radio spends three parts of each scan on the line and one on the reference. The result is in dB above a straight baseline, next to the raw plot.
 
+**Binocular.** A live tab: the spectrum of the last seconds, a short waterfall and the band power, from the capture that is already running, so you can turn the dish and watch the sky change. It works on a remote node too.
+
 **Nothing piles up.** Raw samples never touch the disk, memory is fixed, and disk use is capped, so a node runs for months unattended. What is kept: hit tables, a thumbnail per block, small snippets around the strongest hits, the hydrogen line scans.
 
 **Remote nodes.** A node serves its own files over HTTP. Add its address in the app and you see its live waterfall, plots, tables and log, with a daily data cap for metered links and a token that lets the app queue a calibration on it.

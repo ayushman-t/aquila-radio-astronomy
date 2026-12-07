@@ -1,3 +1,13 @@
+aquila-radio-astronomy (0.2.27) unstable; urgency=medium
+
+  * New Binocular tab: a live view of what the dish sees now. The spectrum of
+    the last seconds, a short waterfall and the band power, from the capture
+    that is already running. It works on a remote node too.
+  * SDRplay RSP1B: the LNA state is limited to 0 to 7.
+  * SDRplay: the IF gain reduction is written in the scan header.
+
+ -- Ayushman Tripathi <ayushmantripathi7724@gmail.com>  Mon, 07 Dec 2026 15:49:09 -0500
+
 aquila-radio-astronomy (0.2.26) unstable; urgency=medium
 
   * 3D and VLSR 3D tabs: move the mouse over the plot and a small label shows

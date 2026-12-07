@@ -2,8 +2,12 @@
 # GPL-3.0-or-later: free to use and modify, derived works must stay open.
 """The signal chain. Streaming channelizer, per-channel median normalisation,
 integer-shift de-Doppler search, hit clustering. Pure numpy, memory bounded."""
+import threading
+
 import numpy as np
 from scipy.ndimage import uniform_filter1d
+
+from . import live
 
 
 def channelize(src, n_chan, rows, dwell_s, settle_skip_s, log=print, raw_sink=None,
@@ -24,15 +28,19 @@ def channelize(src, n_chan, rows, dwell_s, settle_skip_s, log=print, raw_sink=No
 
     src.start(nsamples, n_chan)
     win = np.hanning(n_chan).astype(np.float32)
+    wsum = float(np.dot(win, win))
     wf = np.zeros((rows, n_chan), dtype=np.float32)
     short = int(gated["chans"]) if gated else 0
     if short and n_chan % short:
         short = 0
     if short:
         swin = np.hanning(short).astype(np.float32)
+        swsum = float(np.dot(swin, swin))
         srows = np.zeros((rows, short), dtype=np.float64)
         kept = []
     gen = src.frames(n_chan)
+    live.ring.begin()
+    tuned = float(getattr(src, "center_hz", 0.0))
 
     def next_frame():
         return next(gen, None)
@@ -56,13 +64,19 @@ def channelize(src, n_chan, rows, dwell_s, settle_skip_s, log=print, raw_sink=No
                 src.input_rms = input_rms(z)
                 measured = True
             X = np.fft.fft(z * win)
-            wf[r] += X.real * X.real + X.imag * X.imag
+            p = X.real * X.real + X.imag * X.imag
+            wf[r] += p
             if short:
                 fs = z.reshape(-1, short)
                 keep = gated["pick"](fs)
                 kept.append(float(keep.mean()))
                 Y = np.fft.fft(fs[keep] * swin, axis=1)
-                srows[r] += (Y.real * Y.real + Y.imag * Y.imag).mean(axis=0)
+                q = (Y.real * Y.real + Y.imag * Y.imag).mean(axis=0)
+                srows[r] += q
+                # the live view shows what the hydrogen rows are made of: pulses blanked
+                live.ring.feed(q, rate, tuned, n_chan / rate, swsum)
+            else:
+                live.ring.feed(p, rate, tuned, norm=wsum)
     if short:
         gated["rows"] = np.fft.fftshift(srows / fpr, axes=1).astype(np.float32)
         gated["kept"] = kept
@@ -70,6 +84,85 @@ def channelize(src, n_chan, rows, dwell_s, settle_skip_s, log=print, raw_sink=No
     if "overrun" in err.lower():
         log("WARNING: SDR overrun during capture: " + err.strip()[-80:])
     return np.fft.fftshift(wf, axes=1), rate / n_chan, row_s
+
+
+PEEK_MAX_S = 900.0
+
+
+class Peek:
+    """The receiver between two blocks. While a block is searched nothing is recorded and
+    the receiver is free. When a live view is open on the node it is run for that view:
+    short spectra into the live rows, nothing kept, and it is off again before the next
+    block starts. With no view open nothing here touches the receiver."""
+
+    def __init__(self, src):
+        self.src = src
+        self.thread = None
+        self.halt = threading.Event()
+        self.on = False
+
+    def begin(self, gated=None, settle_s=0.0):
+        self.end()
+        if getattr(self.src, "stopped", False):
+            return
+        self.halt = threading.Event()
+        self.thread = threading.Thread(target=self._run, args=(gated, settle_s, self.halt),
+                                       daemon=True)
+        self.thread.start()
+
+    def end(self):
+        """Back to the caller only when the receiver is free again."""
+        t, self.thread = self.thread, None
+        if t is None:
+            return
+        self.halt.set()
+        if self.on:
+            self.src.kill()             # ends the tool, and with it the read in _run
+        t.join(20)
+        if self.on:
+            self.src.kill()
+            self.on = False
+
+    def _run(self, gated, settle_s, halt):
+        while not live.ring.watched():
+            if halt.wait(0.5):
+                return
+        src = self.src
+        rate = src.rate
+        chans = int(gated["chans"]) if gated else live.CHANS
+        pick = gated["pick"] if gated else None
+        frame = chans * max(1, int(round(rate * 0.2 / chans)))
+        win = np.hanning(chans).astype(np.float32)
+        wsum = float(np.dot(win, win))
+        tuned = float(getattr(src, "center_hz", 0.0))
+        mine = None
+        try:
+            self.on = True
+            if halt.is_set():
+                return
+            src.start(int(rate * PEEK_MAX_S) // frame * frame, frame)
+            mine = src.proc
+            if halt.is_set():
+                return
+            live.ring.begin()
+            skip = int(settle_s * rate // frame) + 1
+            for fr in src.frames(frame):
+                if halt.is_set():
+                    break
+                if skip:
+                    skip -= 1
+                    continue
+                fs = src.samples(fr).reshape(-1, chans)
+                if pick is not None:
+                    fs = fs[pick(fs)]
+                Y = np.fft.fft(fs * win, axis=1)
+                live.ring.feed((Y.real * Y.real + Y.imag * Y.imag).mean(axis=0), rate, tuned,
+                               frame / rate, wsum)
+        except Exception:               # the live view is an extra: observing goes on
+            pass
+        finally:
+            if src.proc is mine:        # not a capture started after this one was given up
+                src.kill()
 
 
 def input_rms(z):

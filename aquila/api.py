@@ -40,11 +40,13 @@ class Budget:
         if day != self.day:
             self.day, self.used = day, 0
 
-    def charge(self, n):
+    def charge(self, n, keep=True):
+        """keep=False counts the bytes without writing the file: the live view asks once
+        a second, and its spend is written with the next ordinary answer."""
         with self.lock:
             self._roll()
             self.used += n
-            if self.path and self.cap:
+            if keep and self.path and self.cap:
                 try:
                     tmp = self.path + ".tmp"
                     with open(tmp, "w") as f:
@@ -130,6 +132,10 @@ def _handler(state_dir, budget, token=""):
                 return self._rows(path[1:], query[4:])
             if path == "/hline/history.dat" and query.startswith("after="):
                 return self._history(query[6:])
+            if path == "/live/hits":
+                return self._live_hits(query[6:] if query.startswith("after=") else "0")
+            if path == "/live":
+                return self._live(query[6:] if query.startswith("after=") else "0")
             if path in ("/", "/index.json"):
                 body = json.dumps(index(state_dir, control=bool(token))).encode()
                 if not budget.allows(len(body), essential=True):
@@ -232,6 +238,59 @@ def _handler(state_dir, budget, token=""):
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Aquila-After", "1")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _live(self, after):
+            """Binocular mode: the rows of the capture in progress newer than a time,
+            about 4 KB for each second. They are held in memory by the observer, so a
+            node that only serves files has none to send."""
+            from . import live
+            try:
+                after = float(after)
+            except ValueError:
+                return self.send_error(400)
+            body = live.ring.since(after)
+            if not budget.allows(len(body)):
+                return self.send_error(429, "daily data budget spent")
+            budget.charge(len(body), keep=False)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Aquila-Live", "1")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _live_hits(self, after):
+            """Binocular mode: what the search found in the blocks begun after a time
+            (Unix seconds): hits.csv's header and those rows, the newest 200 at most.
+            Only the end of the table is read, so a long one costs no more."""
+            try:
+                stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(max(0.0, float(after))))
+            except (ValueError, OverflowError, OSError):
+                return self.send_error(400)
+            head, rows = b"", []
+            try:
+                with open(os.path.join(state_dir, "hits.csv"), "rb") as f:
+                    head = f.readline()
+                    size = f.seek(0, os.SEEK_END)
+                    start = max(len(head), size - 200_000)
+                    f.seek(start)
+                    tail = f.read()
+                if start > len(head):
+                    tail = tail.partition(b"\n")[2]        # the first line is cut
+                rows = [ln for ln in tail.splitlines(keepends=True)
+                        if ln[:16] > stamp.encode()][-200:]
+            except OSError:
+                pass                                       # no search has run here
+            body = head + b"".join(rows)
+            if not budget.allows(len(body)):
+                return self.send_error(429, "daily data budget spent")
+            budget.charge(len(body), keep=False)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Aquila-Live", "1")
             self.end_headers()
             self.wfile.write(body)
 

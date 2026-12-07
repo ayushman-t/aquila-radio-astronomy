@@ -13,7 +13,7 @@ import time
 
 import numpy as np
 
-from . import config, lineview, map3d, sdr
+from . import config, lineview, live, map3d, sdr
 from .lock import acquire_lock, release_lock, watch_app, watch_stop
 from .store import Store, end_row, replace
 
@@ -154,6 +154,7 @@ def observe(src, dat, obs, log=print, fine=0, blank=False, kept=None):
                 kept.append(float(keep.mean()))
         sp = np.abs(np.fft.fft(frames * win, axis=1)) ** 2
         rows.append(np.fft.fftshift(sp.mean(0)).astype(np.float32))
+        live.ring.push(rows[-1], float(obs.get("frequency") or 0.0), rate, tsamp)
         if fine:
             fbuf = np.concatenate((fbuf, z.astype(np.complex64)))
             while fbuf.size >= fine:
@@ -502,6 +503,7 @@ class HLine:
         self.fs_rows = []
         self.fs_mjd = 0.0
         self.fs_search = 0          # set by the search when it frequency switches
+        live.ring.seed(self.dir)
 
     def stop(self, *_):
         self.running = False
@@ -631,6 +633,7 @@ class HLine:
                     if not self.running:
                         return False
                     src.center_hz = fc
+                    live.ring.phase(fc == f_ref)
                     obs = obs_parameters(self.cfg, src, h, duration=secs)
                     if not observe(src, tmp, obs, self.log,
                                    blank=self.h.get("blank_pulses", False), kept=self._kept):
@@ -641,6 +644,7 @@ class HLine:
                     acc[fc].append(rows[1:] if len(rows) > 2 else rows)
         finally:
             src.center_hz = home
+            live.ring.phase(False)
             for p in (tmp, tmp.replace(".dat", ".header")):
                 with contextlib.suppress(OSError):
                     os.remove(p)

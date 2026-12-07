@@ -2146,6 +2146,7 @@ class Main(QMainWindow):
         self.nodes[0] = Node(self.cfg["name"] + " (this computer)", self.cfg["state_dir"])
         self._fill_nodes()
         self._apply_mode()
+        self._live_sync()
         if self.proc is not None and self.proc.state() != QProcess.NotRunning:
             QMessageBox.information(
                 self, "Settings", "Dish pointing and site apply from the next block. "
@@ -2219,6 +2220,7 @@ class Main(QMainWindow):
                 cfg["last_node"] = want
                 config.save(cfg, self.cfg_path)
                 self.cfg["last_node"] = want
+        self._live_sync()
         self.refresh()
 
     def _clear_panels(self):
@@ -2346,6 +2348,9 @@ class Main(QMainWindow):
         self.lsr_pane = Map3DPane(self.MAP_EMPTY, lsr=True)
         self.lsr_pane.log = self.map_pane.log
         self.lsr_tab = tabs.addTab(self.lsr_pane, "VLSR 3D")
+        from .binocular import BinocularPane
+        self.bino = BinocularPane()
+        self.bino_tab = tabs.addTab(self.bino, "Binocular")
 
         # Candidates
         w = QWidget()
@@ -2380,7 +2385,26 @@ class Main(QMainWindow):
         self.log_tab = tabs.addTab(self.log, "Log")
         self.tabs = tabs
         tabs.currentChanged.connect(lambda i: i == self.log_tab and self.refresh(force=True))
+        tabs.currentChanged.connect(lambda i: self._live_sync())
         self._apply_mode()
+
+    def _live_sync(self):
+        """The Binocular tab follows the node shown, and asks it for rows only while
+        it is the tab in front."""
+        if not hasattr(self, "bino"):
+            return
+        if self.tabs.currentIndex() != self.bino_tab or getattr(self, "_closing", False):
+            self.bino.pause()
+            return
+        n = self.node()
+        if n.remote:
+            self.bino.watch(n.base, True)
+            return
+        adv = self.cfg["advanced"]
+        host = str(adv.get("api_bind") or "127.0.0.1")
+        if host in ("0.0.0.0", "::"):
+            host = "127.0.0.1"
+        self.bino.watch(f"http://{host}:{int(adv['api_port'])}")
 
     def narrowband(self):
         return bool((self.cfg.get("app") or {}).get("narrowband", True))
@@ -3051,6 +3075,7 @@ class Main(QMainWindow):
                 return
         self._closing = True
         self.timer.stop()
+        self.bino.close_down()
         if running:
             self._ask_stop()
             for _ in range(STOP_WAIT_S):
