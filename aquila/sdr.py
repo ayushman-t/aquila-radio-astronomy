@@ -434,9 +434,13 @@ class RtlSdr(Source):
                            + self.device_args(),
                            capture_output=True, timeout=10,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        # rtl_sdr counts the bytes to read in 32 bits: asked for 2^31 samples or more it
+        # wraps round to a short run (15 minutes at 2.4 Msps ended after 5 seconds, which
+        # left the live view blank between two blocks)
+        n = min(int(nsamples), (2 ** 32 - 1) // 2)
         return [self.tool] + self.device_args() + [
                 "-f", str(self.center_hz), "-s", str(self.rate),
-                "-g", str(self.gain["gain"]), "-n", str(nsamples), "-"]
+                "-g", str(self.gain["gain"]), "-n", str(n), "-"]
 
     def samples(self, raw):
         s = np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 127.5

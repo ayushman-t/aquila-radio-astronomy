@@ -23,3 +23,15 @@ def test_the_other_receivers_are_started_exactly_as_before(monkeypatch):
         "-p", "1", "-l", "40", "-g", "62", "-n", "1000"]
     node = dict(cfg, advanced={"gain": {"lna": 14, "mixer": 15, "vga": 5}, "bias_tee": True})
     assert sdr.HydraSDR(node).command(1000)[11:17] == ["-l", "14", "-m", "15", "-v", "5"]
+
+
+def test_rtl_sdr_is_never_asked_for_more_samples_than_it_can_count(monkeypatch):
+    """rtl_sdr holds the bytes to read in 32 bits. The live view between two blocks asks
+    for 15 minutes: at 2.4 Msps that wrapped round to 5 seconds and the view went blank."""
+    monkeypatch.setattr(sdr, "which", lambda tool: None)
+    cfg = {"sdr": "x", "sample_rate": 0, "center_mhz": 1420.2058, "advanced": {"gain": "preset"}}
+    src = sdr.RtlSdr(cfg)
+    asked = int(src.command(int(src.rate * 900))[-2])
+    assert asked * 2 < 2 ** 32                      # two bytes a sample, no wrap
+    assert asked / src.rate > 600                   # and still minutes, not seconds
+    assert src.command(352321536)[-2] == "352321536"   # a normal block is passed as it is
