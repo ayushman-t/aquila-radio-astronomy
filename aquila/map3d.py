@@ -21,6 +21,8 @@ V_SHOW = 150.0
 BIN_S = 900.0                     # one time row of the plot
 MAX_COLS = 1000                   # time rows the map draws at most
 BOX = (1.8, 1.0, 0.7)             # the 3D box: time, velocity, dB
+SIDEREAL_S = 86164.0905
+STACK_BIN_H = 0.25                # one row of the stacked plot, in hours of right ascension
 
 
 def binned(v, db):
@@ -161,6 +163,49 @@ def grid(rows, days, now=None):
     return t0 + step * (np.arange(nb) + 0.5), V_MID[vi], z[:, vi], int(rows.size)
 
 
+def stack(rows, ra_h, days=7, now=None):
+    """The scans of many days as one turn of the sky. A dish that stays where it is sees
+    the same sky at the same right ascension every sidereal day, so the scans made at one
+    right ascension are put together and their median is the row: the noise falls with
+    the number of scans and the sky stays. ra_h: where the beam was for each row, hours.
+    Returns the centre of each row in hours, the velocities, z[row, velocity], the number
+    of scans, how many went into each row, and the days they were made over."""
+    ra_h = np.asarray(ra_h, float)
+    ok = (rows["t"] > 1.5e9) & (rows["t"] < (time.time() if now is None else now) + 3600)
+    ok &= np.isfinite(ra_h)
+    rows, ra_h = rows[ok], ra_h[ok]
+    if not rows.size:
+        return None
+    now = float(rows["t"].max()) if now is None else now
+    ok = rows["t"] >= now - days * 86400.0
+    rows, ra_h = rows[ok], ra_h[ok]
+    if rows.size < MIN_ROWS:
+        return None
+    # a node that scans less often than a row is wide would leave empty rows between full
+    # ones, so its rows are twice as wide
+    usual = float(np.median(np.diff(np.sort(rows["t"]))))
+    width = STACK_BIN_H * (2 if usual > STACK_BIN_H * 3600.0 else 1)
+    nb = int(round(24.0 / width))
+    idx = np.minimum((ra_h % 24.0 / width).astype(int), nb - 1)
+    z = np.full((nb, V_MID.size), np.nan, np.float32)
+    count = np.bincount(idx, minlength=nb)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)         # a velocity with no data
+        for i in np.flatnonzero(count):
+            z[i] = np.nanmedian(rows["spec"][idx == i], axis=0)
+    have = np.isfinite(rows["spec"]).mean(0) > 0.5
+    if not have.any():
+        return None
+    vi = np.where(have)[0]
+    vi = np.arange(vi[0], vi[-1] + 1)
+    # less than a full turn of the sky: only the part that was seen
+    seen = np.flatnonzero(count)
+    part = slice(seen[0], seen[-1] + 1)
+    span = max(1, int(round((float(rows["t"].max()) - float(rows["t"].min())) / SIDEREAL_S)))
+    return ((np.arange(nb) + 0.5) * width)[part], V_MID[vi], z[part][:, vi], int(rows.size), \
+        count[part], span
+
+
 def _ticks(x0, x1, most):
     """Round date ticks, and a label format that suits them. x is in days."""
     span = x1 - x0
@@ -192,6 +237,22 @@ def _format(axis, fmt):
     from matplotlib.dates import DateFormatter
     from matplotlib.ticker import FuncFormatter
     axis.set_major_formatter(FuncFormatter(fmt) if callable(fmt) else DateFormatter(fmt))
+
+
+def _time_axis(axis, x, most, hours):
+    """Ticks along the plot: dates, or hours of right ascension for a stacked plot."""
+    from matplotlib.ticker import FixedLocator, FormatStrFormatter
+    if not hours:
+        ticks, fmt = _ticks(x[0], x[-1], most)
+        axis.set_major_locator(FixedLocator(ticks))
+        _format(axis, fmt)
+        return
+    for step in (1, 2, 3, 4, 6):
+        ticks = np.arange(np.ceil(x[0] / step) * step, x[-1] + 1e-9, step)
+        if ticks.size <= most:
+            break
+    axis.set_major_locator(FixedLocator(ticks))
+    axis.set_major_formatter(FormatStrFormatter("%g"))
 
 
 def render(hdir, title="", days=7, now=None):
@@ -247,21 +308,23 @@ def scale(z):
     return lo, hi if hi > lo else lo + 1e-3          # a flat history still needs a scale
 
 
-def draw(fig, rows, title="", days=7, now=None, light=False, fig2=None, lsr=False):
+def draw(fig, rows, title="", days=7, now=None, light=False, fig2=None, lsr=False, ra=None):
     """The 3D surface and the map beside it, on fig. Returns the 3D axes, or None when
     there is not enough to draw. light: a coarser surface for a plot the user turns.
     fig2: draw the map on this second figure instead, and no title on either (the app
-    puts the two in their own boxes). lsr: the rows are on the LSR velocity axis."""
+    puts the two in their own boxes). lsr: the rows are on the LSR velocity axis.
+    ra: the right ascension of the beam for each row, in hours: the days are then stacked
+    into one turn of the sky (see stack) and the plot runs along right ascension."""
     import datetime as dt
 
     from matplotlib import colormaps
     from matplotlib.colors import Normalize
     from matplotlib.dates import date2num
-    from matplotlib.ticker import FixedLocator
-    g = grid(rows, days, now)
+    g = grid(rows, days, now) if ra is None else stack(rows, ra, days, now)
     if g is None:
         return None
-    t, v, z, n = g
+    t, v, z, n = g[:4]
+    count = None if ra is None else g[4]
     if t.size < 2:
         return None
     # Scans made at other settings reach less far: keep what nearly all of them share.
@@ -275,9 +338,13 @@ def draw(fig, rows, title="", days=7, now=None, light=False, fig2=None, lsr=Fals
     if v.size < 4:
         return None
     lo, hi = scale(z)
-    t, z = thin(t, z, MAX_COLS)      # a month of 15 minute rows is more than the map can show
-    # One offset for the whole axis: local time steps back when clocks change.
-    x = date2num(dt.datetime.fromtimestamp(t[-1])) - (t[-1] - t) / 86400.0
+    if ra is None:
+        t, z = thin(t, z, MAX_COLS)  # a month of 15 minute rows is more than the map can show
+        # One offset for the whole axis: local time steps back when clocks change.
+        x = date2num(dt.datetime.fromtimestamp(t[-1])) - (t[-1] - t) / 86400.0
+    else:
+        x = t
+    along = "Time" if ra is None else "Right ascension (h)"
     fig.clear()
     if fig2 is None:
         fig.suptitle(f"{title}   {n} scans".strip(), fontsize=12)
@@ -286,6 +353,9 @@ def draw(fig, rows, title="", days=7, now=None, light=False, fig2=None, lsr=Fals
     else:
         ax = fig.add_subplot(111, projection="3d", computed_zorder=False)
     ax._aquila_scans = n
+    ax._aquila_stack = None if ra is None else (x, count)
+    ax._aquila_note = f"{n} scans" if ra is None else \
+        f"{n} scans of {g[5]} day{'' if g[5] == 1 else 's'} stacked"
     xs, zs, xt = thin(x, z, 150 if light else 240, at=True)
     vs = v
     vt = np.broadcast_to(v, zs.shape)              # the velocity each point was measured at
@@ -327,16 +397,14 @@ def draw(fig, rows, title="", days=7, now=None, light=False, fig2=None, lsr=Fals
     # Time runs across and velocity increases the same way as in the map beside it, so a
     # feature sits at the same place in both when the view is turned flat.
     ax.view_init(elev=32, azim=-60)
-    ax.set_xlabel("Time", labelpad=16)
+    ax.set_xlabel(along, labelpad=16 if ra is None else 8)
     ax.set_ylabel("LSR velocity (km/s)" if lsr else "Velocity (km/s)", labelpad=8)
     ax.set_zlabel("dB", labelpad=4)
     ax.set_xlim(x[0], x[-1])
     ax.set_ylim(v[0], v[-1])
     ax.set_box_aspect(BOX)
     ax.set_zlim(lo, hi)
-    ticks, fmt = _ticks(x[0], x[-1], 5)
-    ax.xaxis.set_major_locator(FixedLocator(ticks))
-    _format(ax.xaxis, fmt)
+    _time_axis(ax.xaxis, x, 5, ra is not None)
     ax.tick_params(axis="x", labelsize=8)
     lay(ax)
     if fig2 is None:
@@ -349,11 +417,11 @@ def draw(fig, rows, title="", days=7, now=None, light=False, fig2=None, lsr=Fals
     (fig if fig2 is None else fig2).colorbar(m, ax=b, label="Power above baseline (dB)", pad=0.01)
     b._aquila_map = (x, v, z)
     ax._aquila_map_ax = b
-    b.set_ylabel(("LSR velocity" if lsr else "Velocity") + " (km/s, positive = receding)")
-    b.set_xlabel("Time")
-    ticks, fmt = _ticks(x[0], x[-1], 7)
-    b.xaxis.set_major_locator(FixedLocator(ticks))
-    _format(b.xaxis, fmt)
+    # two stacked plots share the height of one tab: the short label always fits
+    b.set_ylabel(("LSR velocity" if lsr else "Velocity")
+                 + (" (km/s, positive = receding)" if ra is None else " (km/s)"))
+    b.set_xlabel(along)
+    _time_axis(b.xaxis, x, 7, ra is not None)
     b.tick_params(axis="x", labelsize=8)
     if fig2 is None:
         fig.subplots_adjust(left=0.02, right=0.98, top=0.93, bottom=0.11, wspace=0.08)
@@ -397,12 +465,17 @@ def pick_map(b, xdata, ydata):
     return float(x[i]), float(v[j]), float(z[i, j])
 
 
-def readout(x, v, p):
-    """One line for a picked point: when, how fast, how strong."""
+def readout(x, v, p, ax=None):
+    """One line for a picked point: when, how fast, how strong. On a stacked plot (ax
+    given): where in right ascension, and how many scans made the row."""
     from matplotlib.dates import num2date
     v = 0.0 if abs(v) < 0.5 else v
     power = f"{p:.2f} dB" if np.isfinite(p) else "no data"
-    return f"{num2date(x).strftime('%d %b %H:%M')}   {v:.0f} km/s   {power}"
+    st = getattr(ax, "_aquila_stack", None)
+    if st is None:
+        return f"{num2date(x).strftime('%d %b %H:%M')}   {v:.0f} km/s   {power}"
+    n = int(st[1][int(np.argmin(np.abs(st[0] - x)))])
+    return f"RA {x:.2f} h   {v:.0f} km/s   {power}   {n} scan{'' if n == 1 else 's'}"
 
 
 def _extent(ax, renderer):

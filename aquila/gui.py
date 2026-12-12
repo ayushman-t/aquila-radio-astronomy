@@ -831,9 +831,11 @@ class Map3DPane(QWidget):
     HOME = (32, -60)
     ZOOM = 1.15                    # the size of the first view, where the box has the room
 
-    def __init__(self, text, lsr=False):
+    def __init__(self, text, lsr=False, stack=False):
         super().__init__()
         self.lsr = lsr             # the rows it is given are on the LSR velocity axis
+        self.stack = stack         # the days are stacked into one turn of the sky
+        self._ra = None
         self.image = ImagePane(text)
         self._stack = QStackedLayout(self)
         self._stack.addWidget(self.image)
@@ -844,6 +846,7 @@ class Map3DPane(QWidget):
         self._zoom = self.ZOOM
         self._fit = 1.0            # below 1: the box is too narrow for the full size
         self.log = None            # the window's log, for the view trace
+        self.noted = None          # called with the heading after each draw
         self._view = None          # (elev, azim, roll) after the last user action or redraw
         try:
             from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -907,6 +910,9 @@ class Map3DPane(QWidget):
         v.addLayout(bar)
         row.addWidget(box, 3)
         box2 = QGroupBox("Map of the same days")
+        if stack:
+            box.setTitle(("Stacked, LSR velocity" if lsr else "Stacked") + ": " + box.title()[9:])
+            box2.setTitle("Map of the same stack")
         v2 = QVBoxLayout(box2)
         v2.setContentsMargins(6, 6, 6, 6)
         v2.addWidget(self.canvas2, 1)
@@ -932,13 +938,13 @@ class Map3DPane(QWidget):
     def _placeholder(self):
         return self.image._placeholder
 
-    def set_rows(self, rows, title="", tag=None):
+    def set_rows(self, rows, title="", tag=None, ra=None):
         if self.canvas is None or rows is None or not rows.size:
             return
         key = (int(rows.size), float(rows["t"].max()), title, tag)
         if key == self._key:
             return
-        self._rows, self._key, self._title = rows, key, title
+        self._rows, self._key, self._title, self._ra = rows, key, title, ra
         if self.isVisible():
             self._draw()
 
@@ -955,7 +961,7 @@ class Map3DPane(QWidget):
         view = (self.ax.elev, self.ax.azim) if self.ax is not None else None
         try:
             ax = map3d.draw(self.fig, self._rows, self._title, light=True, fig2=self.fig2,
-                            lsr=self.lsr)
+                            lsr=self.lsr, ra=self._ra if self.stack else None)
         except Exception:
             ax = None
         if ax is None:
@@ -968,8 +974,9 @@ class Map3DPane(QWidget):
         self._refit()
         map3d.lay(ax)
         self._trace("redraw", expect=view)
-        n = getattr(ax, "_aquila_scans", None)
-        self.heading.setText(f"{self._title}   {n} scans".strip() if n else self._title)
+        self.heading.setText(f"{self._title}   {getattr(ax, '_aquila_note', '')}".strip())
+        if self.noted is not None:
+            self.noted(self.heading.text())
         self._drawn = self._key
         self._stack.setCurrentWidget(self.page)
         self.canvas.draw_idle()
@@ -1046,7 +1053,8 @@ class Map3DPane(QWidget):
         if self.ax is None:
             return
         from PySide6.QtWidgets import QFileDialog
-        name = (self._title or "hydrogen-line") + "-3d.png"
+        kind = ("-stacked-lsr" if self.lsr else "-stacked") if self.stack else "-3d"
+        name = (self._title or "hydrogen-line") + kind + ".png"
         path, _ = QFileDialog.getSaveFileName(self, "Save image", name, "PNG image (*.png)")
         if path:
             self.fig.savefig(path, dpi=150, facecolor="white")
@@ -1080,7 +1088,7 @@ class Map3DPane(QWidget):
         if hit is None:
             self._hover_off()
             return
-        self._show_tip(self.canvas, map3d.readout(*hit[:3]), hit[3], hit[4])
+        self._show_tip(self.canvas, map3d.readout(*hit[:3], self.ax), hit[3], hit[4])
 
     def _hover_map(self, e):
         from . import map3d
@@ -1090,7 +1098,7 @@ class Map3DPane(QWidget):
             self._hover_off()
             return
         px, py = b.transData.transform((hit[0], hit[1]))
-        self._show_tip(self.canvas2, map3d.readout(*hit), px, py)
+        self._show_tip(self.canvas2, map3d.readout(*hit, self.ax), px, py)
 
     def _pressed(self, e):
         self._hover_off()
@@ -1103,6 +1111,54 @@ class Map3DPane(QWidget):
             self._refit()
             self._relay()
             self._trace("after drag")
+
+
+class StackPane(QWidget):
+    """The days of the multi-day plot stacked into one turn of the sky: as measured on
+    top, and on the LSR velocity axis below."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.image = ImagePane(text)
+        self._stack = QStackedLayout(self)
+        self._stack.addWidget(self.image)
+        page = QWidget()
+        col = QVBoxLayout(page)
+        col.setContentsMargins(0, 0, 0, 0)
+        self.heading = QLabel("")
+        self.heading.setAlignment(Qt.AlignCenter)
+        self.heading.setStyleSheet("font-size: 15px; font-weight: 600;")
+        col.addWidget(self.heading)
+        self.raw = Map3DPane(text, stack=True)
+        self.lsr = Map3DPane(text, lsr=True, stack=True)
+        for p in (self.raw, self.lsr):
+            if p.canvas is not None:
+                p.heading.hide()
+            col.addWidget(p, 1)
+        self.raw.noted = self.heading.setText
+        self._stack.addWidget(page)
+        self.page = page
+
+    def set_data(self, data):
+        if data is None:
+            for p in (self.raw, self.lsr):
+                p.set_data(None)
+            self._stack.setCurrentWidget(self.image)
+
+    def setText(self, text):
+        self.image.setText(text)
+
+    def text(self):
+        return self.image.text()
+
+    def set_rows(self, rows, shifted, ra, title="", tag=None):
+        """rows as measured, the same rows on the LSR velocity axis, and the right
+        ascension of the beam for each, in hours."""
+        if self.raw.canvas is None or rows is None or not rows.size:
+            return
+        self.raw.set_rows(rows, title, tag, ra)
+        self.lsr.set_rows(shifted, title, tag, ra)
+        self._stack.setCurrentWidget(self.page)
 
 
 class SkyMap(QWidget):
@@ -2231,7 +2287,7 @@ class Main(QMainWindow):
         self.wf_plot.setTitle("Waterfall (loading)")
         self.sp_plot.setTitle("Spectrum (loading)")
         self._lsr_key = None
-        for pane in (self.hl_cal, self.hl_raw, self.map_pane, self.lsr_pane,
+        for pane in (self.hl_cal, self.hl_raw, self.map_pane, self.lsr_pane, self.stack_pane,
                      self.sv_block_pane, self.c_thumb):
             pane.set_data(None)
             pane.setText("Loading...")
@@ -2348,6 +2404,9 @@ class Main(QMainWindow):
         self.lsr_pane = Map3DPane(self.MAP_EMPTY, lsr=True)
         self.lsr_pane.log = self.map_pane.log
         self.lsr_tab = tabs.addTab(self.lsr_pane, "VLSR 3D")
+        self.stack_pane = StackPane(self.MAP_EMPTY)
+        self.stack_pane.raw.log = self.stack_pane.lsr.log = self.map_pane.log
+        self.stack_tab = tabs.addTab(self.stack_pane, "Stacked")
         from .binocular import BinocularPane
         self.bino = BinocularPane()
         self.bino_tab = tabs.addTab(self.bino, "Binocular")
@@ -2570,7 +2629,7 @@ class Main(QMainWindow):
                 self.wf_plot.setTitle(f"Waterfall ({why})")
                 self.sp_plot.setTitle(f"Spectrum ({why})")
                 for pane in (self.hl_cal, self.hl_raw, self.map_pane, self.lsr_pane,
-                             self.sv_block_pane, self.c_thumb):
+                             self.stack_pane, self.sv_block_pane, self.c_thumb):
                     if pane.text() == "Loading...":
                         pane.setText(f"Node {why}.")
             ours = self.proc is not None and self.proc.state() != QProcess.NotRunning
@@ -2658,6 +2717,7 @@ class Main(QMainWindow):
             except Exception:               # this plot must never hold up the other tabs
                 self._lsr_key = None
                 self.lsr_pane.set_data(None)
+                self.stack_pane.set_data(None)
         if d.get("partial"):
             return                          # the tables and the log come with the full result
         self._refresh_blocks(d)
@@ -2720,17 +2780,20 @@ class Main(QMainWindow):
 
     def _refresh_lsr(self, hist, view):
         """The 3D plot again, with each scan moved onto the LSR velocity axis for where
-        the dish points."""
+        the dish points, and the same days stacked along right ascension."""
         from . import lsr
+        panes = (self.lsr_pane, self.stack_pane)
         if hist is None or not hist.size:
             self._lsr_key = None
-            self.lsr_pane.set_data(None)
+            for p in panes:
+                p.set_data(None)
             return
-        corr = lsr.of_dish(view, hist["t"])
-        if corr is None:
+        radec = lsr.radec_of_dish(view, hist["t"])
+        if radec is None:
             self._lsr_key = None
-            self.lsr_pane.set_data(None)
-            self.lsr_pane.setText(self.LSR_NO_SITE)
+            for p in panes:
+                p.set_data(None)
+                p.setText(self.LSR_NO_SITE)
             return
         at = (view["dish"].get("az"), view["dish"].get("el"),
               view["site"].get("lat"), view["site"].get("lon"))
@@ -2738,8 +2801,10 @@ class Main(QMainWindow):
         if key == getattr(self, "_lsr_key", None):
             return
         self._lsr_key = key
+        moved = lsr.shifted(hist, lsr.of_dish(view, hist["t"], radec))
         self.lsr_pane.image.set_data(None)
-        self.lsr_pane.set_rows(lsr.shifted(hist, corr), self.node().name, tag=at)
+        self.lsr_pane.set_rows(moved, self.node().name, tag=at)
+        self.stack_pane.set_rows(hist, moved, radec[:, 0] / 15.0, self.node().name, tag=at)
 
     def _refresh_hline(self, d):
         head, rows = d["scans"]

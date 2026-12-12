@@ -94,15 +94,22 @@ def test_vlsr_tab(tmp_path):
     pane = gui.Map3DPane(gui.Main.MAP_EMPTY, lsr=True)
     pane.resize(1100, 600)
     pane.show()
-    me = types.SimpleNamespace(lsr_pane=pane, LSR_NO_SITE=gui.Main.LSR_NO_SITE,
+    stack = gui.StackPane(gui.Main.MAP_EMPTY)
+    me = types.SimpleNamespace(lsr_pane=pane, stack_pane=stack,
+                               LSR_NO_SITE=gui.Main.LSR_NO_SITE,
                                node=lambda: types.SimpleNamespace(name="dish"))
     rows = _history(t0=time.time() - 40 * 900)
     gui.Main._refresh_lsr(me, rows, {"dish": {"az": 180, "el": 60}, "site": {}})
     assert pane.text() == gui.Main.LSR_NO_SITE and pane.ax is None
+    assert stack.text() == gui.Main.LSR_NO_SITE
     view = {"dish": {"az": 180.0, "el": 60.0}, "site": {"lat": 10.0, "lon": 20.0}}
     gui.Main._refresh_lsr(me, rows, view)
     app.processEvents()
     assert pane.ax is not None and pane.ax.get_ylabel() == "LSR velocity (km/s)"
+    # the stacked tab gets the same rows, as measured and on the LSR axis
+    assert stack._stack.currentWidget() is stack.page
+    assert stack.raw._rows is rows and stack.lsr._rows is pane._rows
+    assert stack.raw._ra.shape == rows["t"].shape
     corr = lsr.of_dish(view, rows["t"])
     v = map3d.V_MID
     assert abs(v[np.nanargmax(pane._rows["spec"][0])] - (10.0 + corr[0])) <= 1.0
@@ -113,6 +120,7 @@ def test_vlsr_tab(tmp_path):
     assert pane._key != drawn                            # the dish moved: new velocities
     gui.Main._refresh_lsr(me, None, view)
     assert pane._rows is None
+    assert stack.raw._rows is None and stack._stack.currentWidget() is stack.image
     pane.close()
 
 

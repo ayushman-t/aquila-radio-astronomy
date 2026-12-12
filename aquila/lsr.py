@@ -57,22 +57,41 @@ def correction(ra_deg, dec_deg, t_unix, lat_deg, lon_deg):
     return orbit + spin + sun
 
 
-def of_dish(view, t_unix):
-    """The correction for each time, for a dish that stays where it points now. view holds
-    'dish' (az, el) and 'site' (lat, lon). None without a site or a pointing."""
+def _pointing(view):
+    """(az, el, lat, lon) of the view, or None without a site or a pointing."""
     site, dish = view.get("site") or {}, view.get("dish") or {}
     try:
-        az, el = float(dish["az"]), float(dish["el"])
-        lat, lon = float(site["lat"]), float(site["lon"])
+        at = (float(dish["az"]), float(dish["el"]), float(site["lat"]), float(site["lon"]))
     except (KeyError, TypeError, ValueError):
         return None
-    if not all(math.isfinite(x) for x in (az, el, lat, lon)):
+    return at if all(math.isfinite(x) for x in at) else None
+
+
+def radec_of_dish(view, t_unix):
+    """Where a dish that stays where it points now looked at each time: an array of
+    (ra, dec) rows in degrees, J2000. None without a site or a pointing."""
+    at = _pointing(view)
+    if at is None:
+        return None
+    az, el, lat, lon = at
+    t = np.atleast_1d(np.asarray(t_unix, float))
+    return np.array([skymap.altaz_to_radec(az, el, lat, lon, float(x))
+                     for x in t]).reshape(-1, 2)
+
+
+def of_dish(view, t_unix, radec=None):
+    """The correction for each time, for a dish that stays where it points now. view holds
+    'dish' (az, el) and 'site' (lat, lon). None without a site or a pointing. radec: the
+    result of radec_of_dish for the same times, when the caller already has it."""
+    at = _pointing(view)
+    if at is None:
         return None
     t = np.atleast_1d(np.asarray(t_unix, float))
     if not t.size:
         return np.zeros(0)
-    radec = np.array([skymap.altaz_to_radec(az, el, lat, lon, float(x)) for x in t])
-    return correction(radec[:, 0], radec[:, 1], t, lat, lon)
+    if radec is None:
+        radec = radec_of_dish(view, t)
+    return correction(radec[:, 0], radec[:, 1], t, at[2], at[3])
 
 
 def shifted(rows, corr):
