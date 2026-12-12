@@ -1,3 +1,12 @@
+aquila-radio-astronomy (0.2.29) unstable; urgency=medium
+
+  * New Stacked tab: the hydrogen line scans of the last days put together by
+    right ascension, as measured and on the LSR velocity axis. Move the mouse
+    over the plot to read the right ascension, velocity, power and how many
+    scans are in that row.
+
+ -- Ayushman Tripathi <ayushmantripathi7724@gmail.com>  Sat, 12 Dec 2026 16:20:34 -0500
+
 aquila-radio-astronomy (0.2.28) unstable; urgency=medium
 
   * RTL-SDR: the Binocular tab went blank between two blocks of the narrowband
