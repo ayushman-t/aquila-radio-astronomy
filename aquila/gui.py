@@ -641,6 +641,15 @@ def scan_when(row):
     return scan_time(row[1]) if row and len(row) > 1 else ""
 
 
+def _ago(s):
+    """12 min, 5 h, 3 days."""
+    if s == float("inf"):
+        return "long"
+    if s < 7200:
+        return f"{int(s // 60)} min"
+    return f"{int(s // 3600)} h" if s < 172800 else f"{int(s // 86400)} days"
+
+
 class ImagePane(QLabel):
     def __init__(self, text):
         super().__init__(text)
@@ -1170,6 +1179,7 @@ class SkyMap(QWidget):
         import pyqtgraph as pg
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)                         # macOS gives -1 when it is not set
         self.plot = pg.PlotWidget()
         self.plot.setAspectLocked(True)
         self.plot.setMouseEnabled(False, False)
@@ -2292,6 +2302,8 @@ class Main(QMainWindow):
             pane.set_data(None)
             pane.setText("Loading...")
         self.hl_day.set_rows(None)
+        for label, btn in ((self.sv_banner, self.sv_live), (self.hl_banner, self.hl_live)):
+            self._set_live(label, btn, True)
         for m in (self.hl_model, self.sv_model, self.c_model):
             m.removeRows(0, m.rowCount())
         for k in self.st:
@@ -2512,13 +2524,28 @@ class Main(QMainWindow):
                    "padding: 3px 8px; border-radius: 4px; }")
 
     def _set_live(self, label, btn, live, what=""):
-        if live:
+        label.setProperty("what", what if live else None)
+        if live and getattr(self, "_off", False):
+            # the newest data of a node that is not observing now
+            label.setText("NOT LIVE" + (f"    {what}" if what else ""))
+            label.setStyleSheet(self.NOTLIVE_CSS)
+        elif live:
             label.setText("LIVE" + (f"    {what}" if what else ""))
             label.setStyleSheet(self.LIVE_CSS)
         else:
             label.setText(f"NOT LIVE    {what}    Press SEE LIVE to go back to live")
             label.setStyleSheet(self.NOTLIVE_CSS)
         btn.setEnabled(not live)
+
+    def _set_off(self, off):
+        """The node stopped or came back: the strips that show its newest data follow."""
+        if off == getattr(self, "_off", False):
+            return
+        self._off = off
+        for label, btn in ((self.sv_banner, self.sv_live), (self.hl_banner, self.hl_live)):
+            what = label.property("what")
+            if not btn.isEnabled():
+                self._set_live(label, btn, True, what or "")
 
     def _scan_table(self, on_view, on_download):
         """A read-only table whose last two columns are View (blue) and Download buttons."""
@@ -2623,6 +2650,7 @@ class Main(QMainWindow):
             why = "daily data budget spent" if getattr(n, "over_budget", False) else "unreachable"
             if d.get("error"):
                 why = f"could not read the node's files: {d['error']}"
+            self._set_off(True)
             self.st["state"].setText(why)
             self.sb_label.setText(f"{n.name}    {why} at {n.base}")
             if self.wf_plot.plotItem.titleLabel.text == "Waterfall (loading)":
@@ -2666,11 +2694,13 @@ class Main(QMainWindow):
             # nothing holds the folder: the observer was killed or the power went
             state = f"not running (last status: {raw_state})"
         elif s and age > allow and not running:
-            state = f"stale, last seen {int(age // 60)} min ago"
+            state = f"stale, last seen {_ago(age)} ago"
         elif s.get("mode") == "hline":
             state = f"hydrogen line: {state}"
         elif s.get("seti") is False:
             state = f"{state} (hydrogen line only, FFT too small for the narrowband search)"
+        self._set_off(not running and (
+            not s or bool(dead) or raw_state in ("stopped", "not running") or age > allow))
         if getattr(n, "over_budget", False):
             state += "  (daily data budget spent, panels frozen)"
         self.st["state"].setText(state)

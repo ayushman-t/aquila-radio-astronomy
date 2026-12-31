@@ -13,7 +13,7 @@ import time
 
 import numpy as np
 
-from . import config, lineview, live, map3d, sdr
+from . import config, lineview, live, map3d, sdr, speed
 from .lock import acquire_lock, release_lock, watch_app, watch_stop
 from .store import Store, end_row, replace
 
@@ -676,6 +676,13 @@ class HLine:
             return {"chans": int(self.h["channels"]), "pick": quiet_frames}
         return None
 
+    def search_gate(self):
+        """The same request for the search alone: without frequency switching the hydrogen
+        rows stay as they were, or they would no longer match their calibration."""
+        if self.h.get("blank_pulses"):
+            return {"chans": int(self.h["channels"]), "pick": quiet_frames}
+        return None
+
     def _rows(self, wf_raw, gated):
         """The hydrogen rows of one block: the blanked ones when asked for and made,
         else the raw waterfall binned."""
@@ -953,6 +960,8 @@ class HLine:
     def run(self, blocks=0):
         n = fails = 0
         self.lock = acquire_lock(self.cfg["state_dir"], self.log)
+        if (self.cfg.get("advanced") or {}).get("full_speed", True):
+            speed.full_speed()
         self.stop_requested()
         self.cal_requested()                 # a request left from before this start is void
         watch_stop(self.cfg["state_dir"], self.stop)

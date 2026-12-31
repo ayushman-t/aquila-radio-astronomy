@@ -13,7 +13,7 @@ import time
 
 import numpy as np
 
-from . import api, config, curate, dsp, live, sdr
+from . import api, config, curate, dsp, live, mid, sdr, speed
 from .config import MIN_SETI_CHANNELS
 from .hline import HLine, fs_search_blocks, fs_tunings
 from .lock import acquire_lock, release_lock, watch_app, watch_stop
@@ -64,6 +64,12 @@ class Survey:
         self.last = {}
         self.api = None
         self.peek = dsp.Peek(self.src)
+        if self.adv.get("full_speed") and not speed.full_speed() and os.name == "nt":
+            self.store.log("Windows did not grant full speed")
+        mid.rec = None
+        if self.adv.get("mid_record"):
+            mid.rec = mid.Recorder(os.path.join(cfg["state_dir"], "mid"),
+                                   self.adv.get("mid_keep_gb", 40), self.store.log)
 
     def start_api(self):
         try:
@@ -144,9 +150,14 @@ class Survey:
             self.src.injector.begin_block()
         try:
             gated = self.hline.gated()
+            gate = gated
+            if adv.get("blank_long"):
+                gate = gated or self.hline.search_gate()
+                if gate:
+                    gate["long"] = True
             wf, chan_bw, row_s = dsp.channelize(self.src, nch, int(adv["rows"]),
                                                 float(adv["dwell_s"]), float(adv["settle_skip_s"]),
-                                                log, raw_sink=raw, gated=gated)
+                                                log, raw_sink=raw, gated=gate)
         finally:
             if raw is not None:
                 with contextlib.suppress(OSError):
@@ -165,7 +176,7 @@ class Survey:
         if wf is None:
             return False
         # the receiver is free while this block is searched: a live view open now keeps it
-        self.peek.begin(gated, float(adv["settle_skip_s"]))
+        self.peek.begin(gate, float(adv["settle_skip_s"]))
         for inj in (self.src.injector.touched if self.src.injector else []):
             log(f"TEST SIGNAL injected in this block: {inj.sky_hz / 1e6:.6f} MHz, "
                 f"{inj.drift:+.3f} Hz/s, envelope now {inj.envelope(time.time()):.2f}")

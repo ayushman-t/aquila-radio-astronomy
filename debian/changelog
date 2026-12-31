@@ -1,3 +1,16 @@
+aquila-radio-astronomy (1.0.0) unstable; urgency=medium
+
+  * Windows: observing no longer slows down in the background.
+  * The strip above the plots now says NOT LIVE, with the time of the last
+    scan, when the node has stopped or cannot be reached.
+  * macOS: the text under the sky map no longer covers the hour labels.
+  * Settings file, for short signals: a continuous record at 65536 channels,
+    one spectrum a second (advanced.mid_record, off by default).
+  * Settings file, for sites with pulsed interference: the narrowband search
+    can skip the pulses too (advanced.blank_long, off by default).
+
+ -- Ayushman Tripathi <ayushmantripathi7724@gmail.com>  Thu, 31 Dec 2026 06:14:10 -0500
+
 aquila-radio-astronomy (0.2.29) unstable; urgency=medium
 
   * New Stacked tab: the hydrogen line scans of the last days put together by

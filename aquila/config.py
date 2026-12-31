@@ -60,6 +60,13 @@ DEFAULTS = {
         "api_daily_mb": 0,         # metered site: cap bytes served per day (0 = no cap)
         "api_token": "",           # set a word to let the desktop app request a calibration
                                    # remotely (POST /cal with it); blank = view only
+        "blank_long": False,       # with blank_pulses on, the search skips the pulses too:
+                                   # weak signals come up, strong ones get copies beside
+                                   # them, spaced by the pulse rate
+        "full_speed": True,        # Windows: keep the slow background mode off the node
+        "mid_record": False,       # a gapless record at 65536 channels, one row a second,
+                                   # for short signals: about 5 GB a day
+        "mid_keep_gb": 40,         # its size limit
     },
     "hline": {},                   # overrides for aquila.hline.DEFAULTS
     "app": {

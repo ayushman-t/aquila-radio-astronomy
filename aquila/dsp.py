@@ -7,7 +7,7 @@ import threading
 import numpy as np
 from scipy.ndimage import uniform_filter1d
 
-from . import live
+from . import live, mid
 
 
 def channelize(src, n_chan, rows, dwell_s, settle_skip_s, log=print, raw_sink=None,
@@ -18,7 +18,8 @@ def channelize(src, n_chan, rows, dwell_s, settle_skip_s, log=print, raw_sink=No
     gated, a dict with "chans" and "pick", asks for a second product from the same
     samples: each long frame cut into short ones of chans samples, only those pick keeps
     averaged. It is left in gated["rows"] (rows x chans), the share kept in gated["kept"].
-    The waterfall itself is not touched."""
+    With gated["long"] the waterfall is made from the same quiet moments; without it the
+    waterfall is not touched."""
     rate = src.rate
     total_ffts = int((dwell_s * rate) // n_chan)
     skip_ffts = int((settle_skip_s * rate) // n_chan)
@@ -40,6 +41,8 @@ def channelize(src, n_chan, rows, dwell_s, settle_skip_s, log=print, raw_sink=No
         kept = []
     gen = src.frames(n_chan)
     live.ring.begin()
+    if mid.rec is not None:
+        mid.rec.drop()
     tuned = float(getattr(src, "center_hz", 0.0))
 
     def next_frame():
@@ -63,13 +66,24 @@ def channelize(src, n_chan, rows, dwell_s, settle_skip_s, log=print, raw_sink=No
             if r == 0 and not measured:
                 src.input_rms = input_rms(z)
                 measured = True
-            X = np.fft.fft(z * win)
-            p = X.real * X.real + X.imag * X.imag
-            wf[r] += p
             if short:
                 fs = z.reshape(-1, short)
                 keep = gated["pick"](fs)
                 kept.append(float(keep.mean()))
+            if short and gated.get("long") and not keep.all():
+                # the long transform of the quiet moments only: the bursts are silenced
+                # with soft edges, and the level set right for the time taken out
+                w = win * _soft_mask(keep, short)
+                X = np.fft.fft(z * w)
+                p = (X.real * X.real + X.imag * X.imag) * (wsum / float(np.dot(w, w)))
+            else:
+                X = np.fft.fft(z * win)
+                p = X.real * X.real + X.imag * X.imag
+            wf[r] += p
+            if mid.rec is not None:
+                mid.rec.feed(z, rate, tuned, None if not short or keep.all()
+                             else _soft_mask(keep, short))
+            if short:
                 Y = np.fft.fft(fs[keep] * swin, axis=1)
                 q = (Y.real * Y.real + Y.imag * Y.imag).mean(axis=0)
                 srows[r] += q
@@ -84,6 +98,22 @@ def channelize(src, n_chan, rows, dwell_s, settle_skip_s, log=print, raw_sink=No
     if "overrun" in err.lower():
         log("WARNING: SDR overrun during capture: " + err.strip()[-80:])
     return np.fft.fftshift(wf, axes=1), rate / n_chan, row_s
+
+
+def _soft_mask(keep, n, edge=0.125):
+    """1 on the kept short frames of n samples, 0 on the others, with a raised cosine
+    inside each kept frame that borders a silenced one: a hard edge would spread every
+    carrier across the band."""
+    m = np.repeat(keep.astype(np.float32), n).reshape(-1, n)
+    k = max(1, int(n * edge))
+    ramp = (0.5 - 0.5 * np.cos(np.pi * (np.arange(k) + 0.5) / k)).astype(np.float32)
+    first = np.zeros(len(keep), bool)
+    last = np.zeros(len(keep), bool)
+    first[1:] = keep[1:] & ~keep[:-1]
+    last[:-1] = keep[:-1] & ~keep[1:]
+    m[first, :k] *= ramp
+    m[last, -k:] *= ramp[::-1]
+    return m.ravel()
 
 
 PEEK_MAX_S = 900.0
@@ -124,7 +154,7 @@ class Peek:
             self.on = False
 
     def _run(self, gated, settle_s, halt):
-        while not live.ring.watched():
+        while not live.ring.watched() and mid.rec is None:
             if halt.wait(0.5):
                 return
         src = self.src
@@ -145,6 +175,8 @@ class Peek:
             if halt.is_set():
                 return
             live.ring.begin()
+            if mid.rec is not None:
+                mid.rec.drop()
             skip = int(settle_s * rate // frame) + 1
             for fr in src.frames(frame):
                 if halt.is_set():
@@ -153,8 +185,12 @@ class Peek:
                     skip -= 1
                     continue
                 fs = src.samples(fr).reshape(-1, chans)
-                if pick is not None:
-                    fs = fs[pick(fs)]
+                keep = pick(fs) if pick is not None else None
+                if mid.rec is not None:
+                    mid.rec.feed(fs.reshape(-1), rate, tuned, None if keep is None or keep.all()
+                                 else _soft_mask(keep, chans))
+                if keep is not None:
+                    fs = fs[keep]
                 Y = np.fft.fft(fs * win, axis=1)
                 live.ring.feed((Y.real * Y.real + Y.imag * Y.imag).mean(axis=0), rate, tuned,
                                frame / rate, wsum)
