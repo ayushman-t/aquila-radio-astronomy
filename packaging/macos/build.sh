@@ -22,11 +22,12 @@ for t in airspy_rx airspy_info rtl_sdr rtl_test rtl_biast hackrf_transfer hackrf
     [ -n "$src" ] && cp "$src" tools/
 done
 # dylibbundler asks on the terminal for any library it cannot find, which would hang a
-# CI job for ever, so it gets the Homebrew lib folder and no stdin
+# CI job for ever, so it gets the Homebrew lib folder and no stdin. -of, not -od: that
+# one empties tools/libs for each tool, and only the last tool kept its libraries
 BREW=$(brew --prefix)
 for t in tools/airspy_rx tools/airspy_info tools/rtl_sdr tools/rtl_test tools/rtl_biast \
          tools/hackrf_transfer tools/hackrf_info; do
-    [ -f "$t" ] && dylibbundler -od -b -x "$t" -d tools/libs -p @executable_path/libs \
+    [ -f "$t" ] && dylibbundler -of -b -x "$t" -d tools/libs -p @executable_path/libs \
         -s "$BREW/lib" -s "$BREW/opt/libusb/lib" </dev/null
 done
 ls tools
@@ -34,6 +35,18 @@ ls tools
 # 2. icons, the frozen app, the dmg
 python3 packaging/make_icons.py
 pyinstaller --noconfirm --clean packaging/pyinstaller/aquila.spec
+# every receiver tool in the app has to start: the libraries of this computer are hidden
+# from it, or one the app does not hold would go unnoticed
+for t in airspy_rx airspy_info rtl_sdr rtl_test rtl_biast hackrf_transfer hackrf_info; do
+    f="dist/Aquila Radio Astronomy.app/Contents/Frameworks/tools/$t"
+    test -x "$f"
+    if otool -L "$f" | tail -n +2 | grep -E "/(opt/homebrew|usr/local)/"; then
+        echo "$t uses a library outside the app"; exit 1
+    fi
+    out=$("$f" -h 2>&1 </dev/null || true)
+    if echo "$out" | grep -E "Library not loaded|image not found"; then exit 1; fi
+    echo "$t starts"
+done
 rm -rf build/dmg && mkdir -p build/dmg
 cp -R "dist/Aquila Radio Astronomy.app" build/dmg/
 ln -s /Applications build/dmg/Applications
