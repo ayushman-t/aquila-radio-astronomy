@@ -2123,12 +2123,23 @@ class QuickSetup(QDialog):
 STOP_WAIT_S = 30        # an observer not gone this long after a stop is ended
 
 
+EDITION = "New Year 2027 edition"
+
+
+def window_title(now=None):
+    """The greeting goes by itself at the end of January; About keeps the edition's name."""
+    t = time.localtime(now)
+    year = t.tm_year + (t.tm_mon == 12)
+    greet = "    Happy New Year 2027!" if year == 2027 and t.tm_mon in (12, 1) else ""
+    return "Aquila Radio Astronomy" + greet
+
+
 class Main(QMainWindow):
     def __init__(self, cfg_path=None):
         super().__init__()
         self.cfg_path = cfg_path
         self.cfg = config.load(cfg_path)
-        self.setWindowTitle("Aquila Radio Astronomy")
+        self.setWindowTitle(window_title())
         self.resize(1200, 820)
         self.proc = None
         self.nodes = [Node(self.cfg["name"] + " (this computer)", self.cfg["state_dir"])]
@@ -3331,8 +3342,9 @@ class Main(QMainWindow):
         box.setIconPixmap(QPixmap(ICON).scaled(96, 96, Qt.KeepAspectRatio,
                                                Qt.SmoothTransformation))
         box.setText(
-            f"Aquila Radio Astronomy {__version__}\n\nNarrowband search and hydrogen line "
-            "observing with a dish and an SDR.\n\nAyushman Tripathi\n"
+            f"Aquila Radio Astronomy {__version__}\n{EDITION}\n\n"
+            "Narrowband search and hydrogen line observing with a dish and an SDR.\n\n"
+            "Ayushman Tripathi\n"
             "www.radioastronomy.in\n\n"
             "GPL-3.0-or-later: free to use and modify, derived works must stay open.\n"
             "Source code: github.com/ayushman-t/aquila-radio-astronomy\n\n"

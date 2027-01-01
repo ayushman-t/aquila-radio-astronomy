@@ -6,6 +6,7 @@ capture of N samples and how to turn one raw frame into complex64.
 
 Adding a device = one small class here. Nothing else in the app changes."""
 import contextlib
+import itertools
 import os
 import shutil
 import subprocess
@@ -30,6 +31,7 @@ def which(tool):
     dirs = [os.path.join(exe_dir, "tools")]
     if getattr(sys, "frozen", False):
         dirs.append(os.path.join(getattr(sys, "_MEIPASS", exe_dir), "tools"))
+    dirs += [os.path.join(d, "hackrf") for d in dirs]    # Windows: it needs its own libusb
     path = os.pathsep.join(dirs + [os.environ.get("PATH", "")] + list(EXTRA_DIRS))
     return shutil.which(tool, path=path)
 
@@ -89,6 +91,7 @@ class _NamedPipe:
     """Server end of a Windows named pipe; the SDR tool writes to its path."""
     PIPE_ACCESS_INBOUND = 0x1
     ERROR_PIPE_CONNECTED = 535
+    _count = itertools.count(1)     # id(self) comes back while an old pipe is still closing
 
     def __init__(self, bufsize):
         import ctypes
@@ -103,7 +106,7 @@ class _NamedPipe:
                                        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
                                        ctypes.c_void_p)
         self.k.CloseHandle.argtypes = (ctypes.c_void_p,)
-        self.path = rf"\\.\pipe\aquila-{os.getpid()}-{id(self)}"
+        self.path = rf"\\.\pipe\aquila-{os.getpid()}-{next(self._count)}"
         h = self.k.CreateNamedPipeW(self.path, self.PIPE_ACCESS_INBOUND, 0, 1,
                                     0, bufsize, 0, None)
         if h is None or h == 2 ** 64 - 1:

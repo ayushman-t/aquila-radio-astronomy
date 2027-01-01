@@ -115,3 +115,27 @@ def test_ago():
     from aquila.gui import _ago
     ages = [_ago(s) for s in (300, 7200, 260000, float("inf"))]
     assert ages == ["5 min", "2 h", "3 days", "long"]
+
+
+def test_hackrf_tool_is_found_in_its_own_folder(tmp_path, monkeypatch):
+    from aquila import sdr
+    exe = "hackrf_transfer" + (".exe" if os.name == "nt" else "")
+    (tmp_path / "tools" / "hackrf").mkdir(parents=True)
+    f = tmp_path / "tools" / "hackrf" / exe
+    f.write_text("")
+    f.chmod(0o755)
+    monkeypatch.setattr(sdr.sys, "argv", [str(tmp_path / "app")])
+    found = sdr.which("hackrf_transfer")
+    assert found and os.path.normcase(found) == os.path.normcase(str(f))
+
+
+def test_new_year_greeting_goes_by_itself():
+    pytest.importorskip("PySide6")
+    import time
+
+    from aquila.gui import window_title
+
+    def at(y, m, d):
+        return window_title(time.mktime((y, m, d, 12, 0, 0, 0, 0, -1)))
+    assert at(2026, 12, 31) == at(2027, 1, 31) == "Aquila Radio Astronomy    Happy New Year 2027!"
+    assert at(2027, 2, 1) == at(2028, 1, 1) == at(2026, 1, 5) == "Aquila Radio Astronomy"

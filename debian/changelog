@@ -1,3 +1,11 @@
+aquila-radio-astronomy (1.0.2) unstable; urgency=medium
+
+  * New Year 2027 edition.
+  * Windows: HackRF receivers work in the app.
+  * Windows: a capture no longer fails now and then right after another one.
+
+ -- Ayushman Tripathi <ayushmantripathi7724@gmail.com>  Fri, 01 Jan 2027 00:18:58 -0500
+
 aquila-radio-astronomy (1.0.1) unstable; urgency=medium
 
   * macOS: Airspy and RTL-SDR receivers work in the app.

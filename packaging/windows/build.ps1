@@ -27,15 +27,27 @@ foreach ($k in $dl.Keys) {
 Get-ChildItem build\dl\airspy -Recurse -Include airspy_rx.exe, airspy_info.exe, *.dll | Where-Object { $_.DirectoryName -match "[\\/]x64$" } | Copy-Item -Destination tools -Force
 Get-ChildItem build\dl\rtlsdr -Recurse -Include rtl_sdr.exe, rtl_test.exe, rtl_biast.exe, *.dll | Where-Object { $_.DirectoryName -match "[\\/]x64$" } | Copy-Item -Destination tools -Force
 # HackRF publishes no Windows binaries; CI installs the MSYS2 ucrt64 package and
-# points HACKRF_BIN at its bin folder (hackrf_transfer + libhackrf + winpthread)
+# points HACKRF_BIN at its bin folder. It gets a folder of its own with its own libusb: the
+# one the Airspy tools bring is too old for it, and it does not start with that
 if ($env:HACKRF_BIN -and (Test-Path "$env:HACKRF_BIN\hackrf_transfer.exe")) {
-  foreach ($f in "hackrf_transfer.exe", "hackrf_info.exe", "libhackrf.dll", "libwinpthread-1.dll") { Copy-Item "$env:HACKRF_BIN\$f" tools -Force }
+  New-Item -ItemType Directory -Force tools\hackrf | Out-Null
+  foreach ($f in "hackrf_transfer.exe", "hackrf_info.exe", "libhackrf.dll", "libwinpthread-1.dll", "libusb-1.0.dll") { Copy-Item "$env:HACKRF_BIN\$f" tools\hackrf -Force }
 } else { Write-Host "HACKRF_BIN not set: HackRF tools left out" }
 Get-ChildItem tools | Select-Object -ExpandProperty Name | Write-Host
 
 # 2. icons and the frozen app
 python packaging\make_icons.py
 pyinstaller --noconfirm --clean packaging\pyinstaller\aquila.spec
+# every receiver tool in the app has to start, with only Windows itself on the PATH: a
+# missing or too old library ends a tool at once with a negative exit code
+$path = $env:PATH
+$env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+foreach ($t in "airspy_rx", "airspy_info", "rtl_sdr", "rtl_test", "rtl_biast", "hackrf\hackrf_transfer", "hackrf\hackrf_info") {
+  $p = Start-Process "dist\aquila-radio-astronomy\_internal\tools\$t.exe" -ArgumentList "-h" -PassThru -Wait -NoNewWindow -RedirectStandardOutput build\tool.txt -RedirectStandardError build\tool.err
+  Write-Host "$t exit $($p.ExitCode)"
+  if ($p.ExitCode -lt 0) { throw "$t does not start" }
+}
+$env:PATH = $path
 Compress-Archive -Path dist\aquila-radio-astronomy -DestinationPath "dist\aquila-radio-astronomy-$version-windows-x64.zip" -Force
 
 # 3. MSIX
