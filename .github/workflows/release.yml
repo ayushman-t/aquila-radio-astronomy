@@ -19,16 +19,23 @@ jobs:
         with: {name: deb, path: out/*.deb}
 
   snap:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]    # PC, and Raspberry Pi and other arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     env:
       SNAP_CREDS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
     steps:
       - uses: actions/checkout@v4
       - uses: snapcore/action-build@v1
         id: build
+      # the finished snap has to install, start its receiver tools, observe and open its window
+      - run: sudo snap install --dangerous "${{ steps.build.outputs.snap }}" && sh packaging/linux/snap-check.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: snap
+          name: snap-${{ matrix.os }}
           path: ${{ steps.build.outputs.snap }}
       # publish to the Snap Store once SNAPCRAFT_STORE_CREDENTIALS is set (snapcraft export-login)
       - if: env.SNAP_CREDS != ''
